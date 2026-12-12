@@ -1,0 +1,569 @@
+package com.warmoxygen.app.ui.components
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.warmoxygen.app.domain.CurveRange
+import com.warmoxygen.app.domain.DailyOxygenSummary
+import com.warmoxygen.app.ui.theme.WarmTheme
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Editorial Dual-Curve SpO2 Trend Chart supporting uneven multiple daily readings
+ * and medication-adjustment milestone markers.
+ */
+@Composable
+fun OxygenCurveChartCard(
+    summaries: List<DailyOxygenSummary>,
+    selectedRange: CurveRange,
+    onSelectRange: (CurveRange) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = WarmTheme.colors
+    var selectedIdx by remember(summaries.size, selectedRange) {
+        mutableIntStateOf((summaries.size - 1).coerceAtLeast(0))
+    }
+    var revealTarget by remember(selectedRange) { mutableStateOf(0f) }
+    LaunchedEffect(selectedRange, summaries.size) {
+        revealTarget = 1f
+    }
+    val revealProgress by animateFloatAsState(
+        targetValue = revealTarget,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "curveReveal"
+    )
+
+    WarmCard(modifier = modifier.fillMaxWidth()) {
+        SectionHeader(
+            title = "血氧变化曲线",
+            subtitle = "观察每日吸氧前基础值与吸氧后走势，追踪用药改善"
+        )
+
+        Spacer(Modifier.height(14.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.surfaceSoft)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            CurveRange.entries.forEach { range ->
+                val isSelected = range == selectedRange
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) colors.card else Color.Transparent)
+                        .clickable { onSelectRange(range) }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = range.label,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = if (isSelected) colors.inkPrimary else colors.inkSecondary
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        if (summaries.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(210.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(colors.surfaceSoft.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "记录第一条血氧后，这里会绘出温暖的呼吸曲线",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkSecondary
+                )
+            }
+            return@WarmCard
+        }
+
+        val activeDay = summaries.getOrNull(selectedIdx.coerceIn(0, summaries.lastIndex))
+
+        if (activeDay != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(colors.surfaceSoft.copy(alpha = 0.72f))
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(
+                    onClick = { selectedIdx = (selectedIdx - 1).coerceAtLeast(0) },
+                    enabled = selectedIdx > 0,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                        contentDescription = "查看前一天",
+                        tint = if (selectedIdx > 0) colors.inkPrimary else colors.inkMuted.copy(alpha = 0.4f)
+                    )
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = activeDay.fullDateLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkPrimary
+                        )
+                        Text(
+                            text = "测 ${activeDay.totalCount} 次",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted
+                        )
+                        if (activeDay.hasMedicationAdjusted) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.postOxygenSoft)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "调药节点",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.postOxygen
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = activeDay.avgPreSpo2?.let { "前 ${it.roundToInt()}%" } ?: "前 --",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.preOxygen
+                        )
+                        Text(
+                            text = "｜",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkMuted
+                        )
+                        Text(
+                            text = activeDay.avgPostSpo2?.let { "后 ${it.roundToInt()}%" } ?: "后 --",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.postOxygen
+                        )
+                        activeDay.avgDelta?.let { delta ->
+                            val sign = if (delta >= 0f) "+" else ""
+                            DeltaBadge(
+                                deltaText = "$sign${String.format(Locale.US, "%.1f", delta)}%",
+                                isPositive = delta >= 0f
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = { selectedIdx = (selectedIdx + 1).coerceAtMost(summaries.lastIndex) },
+                    enabled = selectedIdx < summaries.lastIndex,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "查看后一天",
+                        tint = if (selectedIdx < summaries.lastIndex) colors.inkPrimary else colors.inkMuted.copy(alpha = 0.4f)
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        val textMeasurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+
+        val allValues = summaries.flatMap { listOfNotNull(it.avgPreSpo2, it.avgPostSpo2) }
+        val minVal = max(75f, floor(((allValues.minOrNull() ?: 88f) - 3f) / 2f) * 2f)
+        val maxVal = 100f
+        val ySpan = (maxVal - minVal).coerceAtLeast(8f)
+
+        val axisLabelStyle = TextStyle(
+            fontSize = 11.sp,
+            color = colors.inkMuted,
+            fontFeatureSettings = "tnum"
+        )
+        val medTagStyle = TextStyle(
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.postOxygen
+        )
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(228.dp)
+                .semantics {
+                    contentDescription = "吸氧前后血氧变化曲线图，点击或滑动可查看每日详细数值"
+                }
+                .pointerInput(summaries) {
+                    detectTapGestures { offset ->
+                        val leftPad = 38.dp.toPx()
+                        val rightPad = 14.dp.toPx()
+                        val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                        selectedIdx = nearestIndex(offset.x, leftPad, plotW, summaries.size)
+                    }
+                }
+                .pointerInput(summaries) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        val leftPad = 38.dp.toPx()
+                        val rightPad = 14.dp.toPx()
+                        val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                        selectedIdx = nearestIndex(change.position.x, leftPad, plotW, summaries.size)
+                    }
+                }
+        ) {
+            val leftPad = with(density) { 38.dp.toPx() }
+            val rightPad = with(density) { 14.dp.toPx() }
+            val topPad = with(density) { 18.dp.toPx() }
+            val bottomPad = with(density) { 28.dp.toPx() }
+            val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+            val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+
+            fun xFor(index: Int): Float =
+                if (summaries.size <= 1) leftPad + plotW / 2f
+                else leftPad + (index.toFloat() / (summaries.size - 1)) * plotW
+
+            fun yFor(value: Float): Float {
+                val norm = ((value - minVal) / ySpan).coerceIn(0f, 1f)
+                return topPad + plotH * (1f - norm)
+            }
+
+            // 1. Comfort Zone Band (95% - 100%)
+            val comfortTop = yFor(100f)
+            val comfortBottom = yFor(95f.coerceAtLeast(minVal))
+            if (comfortBottom > comfortTop) {
+                drawRect(
+                    color = colors.comfortBand,
+                    topLeft = Offset(leftPad, comfortTop),
+                    size = Size(plotW, comfortBottom - comfortTop)
+                )
+            }
+
+            // 2. Horizontal Grid & Y-Axis Labels
+            val gridSteps = listOf(100, 95, 90, 85, 80).filter { it >= minVal.toInt() }
+            gridSteps.forEach { tick ->
+                val y = yFor(tick.toFloat())
+                val isAttentionLine = tick == 90
+                drawLine(
+                    color = if (isAttentionLine) colors.attention.copy(alpha = 0.25f) else colors.divider,
+                    start = Offset(leftPad, y),
+                    end = Offset(leftPad + plotW, y),
+                    strokeWidth = if (isAttentionLine) 1.5f else 1.2f,
+                    pathEffect = if (isAttentionLine) PathEffect.dashPathEffect(floatArrayOf(8f, 8f)) else null
+                )
+                val measured = textMeasurer.measure("$tick%", axisLabelStyle)
+                drawText(
+                    textLayoutResult = measured,
+                    topLeft = Offset(0f, y - measured.size.height / 2f)
+                )
+            }
+
+            // 3. Medication Adjustment Vertical Milestone Markers
+            summaries.forEachIndexed { idx, day ->
+                if (day.hasMedicationAdjusted) {
+                    val mx = xFor(idx)
+                    drawLine(
+                        color = colors.postOxygen.copy(alpha = 0.45f),
+                        start = Offset(mx, topPad),
+                        end = Offset(mx, topPad + plotH),
+                        strokeWidth = 2f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f))
+                    )
+                    val tag = textMeasurer.measure("调药", medTagStyle)
+                    drawText(
+                        textLayoutResult = tag,
+                        topLeft = Offset(
+                            (mx - tag.size.width / 2f).coerceIn(leftPad, leftPad + plotW - tag.size.width),
+                            0f
+                        )
+                    )
+                }
+            }
+
+            // 4. Independent Pre & Post point lists
+            val prePoints = summaries.mapIndexedNotNull { idx, d ->
+                d.avgPreSpo2?.let { Offset(xFor(idx), yFor(it)) }
+            }
+            val postPoints = summaries.mapIndexedNotNull { idx, d ->
+                d.avgPostSpo2?.let { Offset(xFor(idx), yFor(it)) }
+            }
+            val pairedTop = mutableListOf<Offset>()
+            val pairedBottom = mutableListOf<Offset>()
+            summaries.forEachIndexed { idx, d ->
+                if (d.avgPreSpo2 != null && d.avgPostSpo2 != null) {
+                    pairedTop.add(Offset(xFor(idx), yFor(d.avgPostSpo2)))
+                    pairedBottom.add(Offset(xFor(idx), yFor(d.avgPreSpo2)))
+                }
+            }
+
+            // 5. Warm Ribbon between Post & Pre curves
+            if (pairedTop.size >= 2) {
+                val ribbonPath = buildSmoothRibbonPath(pairedTop, pairedBottom, revealProgress)
+                drawPath(
+                    path = ribbonPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(colors.ribbonTop, colors.ribbonBottom),
+                        startY = topPad,
+                        endY = topPad + plotH
+                    )
+                )
+            }
+
+            // 6. Pre-Oxygen Smooth Curve
+            if (prePoints.size >= 2) {
+                val prePath = buildSmoothSplinePath(prePoints, revealProgress)
+                drawPath(
+                    path = prePath,
+                    color = colors.preOxygen,
+                    style = Stroke(
+                        width = with(density) { 2.4.dp.toPx() },
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
+                    )
+                )
+            }
+
+            // 7. Post-Oxygen Smooth Curve
+            if (postPoints.size >= 2) {
+                val postPath = buildSmoothSplinePath(postPoints, revealProgress)
+                drawPath(
+                    path = postPath,
+                    color = colors.postOxygenBright.copy(alpha = 0.22f),
+                    style = Stroke(
+                        width = with(density) { 8.dp.toPx() },
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+                drawPath(
+                    path = postPath,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(colors.postOxygen, colors.postOxygenBright)
+                    ),
+                    style = Stroke(
+                        width = with(density) { 3.2.dp.toPx() },
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+            }
+
+            // 8. Selected Day Guide Line
+            val safeSel = selectedIdx.coerceIn(0, summaries.lastIndex)
+            val selX = xFor(safeSel)
+            drawLine(
+                color = colors.postOxygen.copy(alpha = 0.28f),
+                start = Offset(selX, topPad),
+                end = Offset(selX, topPad + plotH),
+                strokeWidth = 2f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+            )
+
+            // 9. Data Points
+            summaries.forEachIndexed { idx, day ->
+                val isSelected = idx == safeSel
+                day.avgPreSpo2?.let { pre ->
+                    val prePt = Offset(xFor(idx), yFor(pre))
+                    val preR = with(density) { (if (isSelected) 5.5.dp else 3.2.dp).toPx() }
+                    if (isSelected) {
+                        drawCircle(color = colors.preOxygen.copy(alpha = 0.20f), radius = preR * 2f, center = prePt)
+                    }
+                    drawCircle(color = colors.card, radius = preR + 2f, center = prePt)
+                    drawCircle(color = colors.preOxygen, radius = preR, center = prePt)
+                }
+
+                day.avgPostSpo2?.let { post ->
+                    val postPt = Offset(xFor(idx), yFor(post))
+                    val postR = with(density) { (if (isSelected) 6.dp else 3.8.dp).toPx() }
+                    if (isSelected) {
+                        drawCircle(color = colors.postOxygen.copy(alpha = 0.22f), radius = postR * 2.1f, center = postPt)
+                    }
+                    drawCircle(color = colors.card, radius = postR + 2.2f, center = postPt)
+                    drawCircle(color = colors.postOxygen, radius = postR, center = postPt)
+                }
+            }
+
+            // 10. X-Axis Date Labels
+            val labelStep = max(1, (summaries.size + 4) / 5)
+            summaries.forEachIndexed { idx, day ->
+                val showLabel = idx == 0 || idx == summaries.lastIndex || idx % labelStep == 0
+                if (showLabel) {
+                    val label = textMeasurer.measure(day.shortDateLabel, axisLabelStyle)
+                    val x = (xFor(idx) - label.size.width / 2f)
+                        .coerceIn(leftPad, leftPad + plotW - label.size.width)
+                    drawText(
+                        textLayoutResult = label,
+                        topLeft = Offset(x, topPad + plotH + with(density) { 8.dp.toPx() })
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LegendDot(color = colors.preOxygen, label = "吸氧前均值", isDashed = true)
+            LegendDot(color = colors.postOxygen, label = "吸氧后均值")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    Modifier
+                        .size(width = 12.dp, height = 8.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(colors.positiveSoft)
+                )
+                Text(
+                    text = "舒适区 95%+",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.inkSecondary
+                )
+            }
+        }
+    }
+}
+
+private fun nearestIndex(x: Float, leftPad: Float, plotW: Float, count: Int): Int {
+    if (count <= 1) return 0
+    var best = 0
+    var bestDist = Float.MAX_VALUE
+    for (i in 0 until count) {
+        val px = leftPad + (i.toFloat() / (count - 1)) * plotW
+        val d = abs(px - x)
+        if (d < bestDist) {
+            bestDist = d
+            best = i
+        }
+    }
+    return best
+}
+
+private fun buildSmoothSplinePath(points: List<Offset>, progress: Float): Path {
+    val path = Path()
+    if (points.isEmpty()) return path
+    val p = progress.coerceIn(0.05f, 1f)
+    val maxIdx = max(1, (points.lastIndex * p).roundToInt())
+    path.moveTo(points[0].x, points[0].y)
+    for (i in 0 until min(points.lastIndex, maxIdx)) {
+        val p0 = points[i]
+        val p1 = points[i + 1]
+        val midX = (p0.x + p1.x) / 2f
+        path.cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+    }
+    return path
+}
+
+private fun buildSmoothRibbonPath(
+    topPoints: List<Offset>,
+    bottomPoints: List<Offset>,
+    progress: Float
+): Path {
+    val path = Path()
+    if (topPoints.size < 2 || topPoints.size != bottomPoints.size) return path
+    val p = progress.coerceIn(0.05f, 1f)
+    val maxIdx = max(1, (topPoints.lastIndex * p).roundToInt())
+    path.moveTo(topPoints[0].x, topPoints[0].y)
+    for (i in 0 until maxIdx) {
+        val a = topPoints[i]
+        val b = topPoints[i + 1]
+        val midX = (a.x + b.x) / 2f
+        path.cubicTo(midX, a.y, midX, b.y, b.x, b.y)
+    }
+    path.lineTo(bottomPoints[maxIdx].x, bottomPoints[maxIdx].y)
+    for (i in maxIdx downTo 1) {
+        val a = bottomPoints[i]
+        val b = bottomPoints[i - 1]
+        val midX = (a.x + b.x) / 2f
+        path.cubicTo(midX, a.y, midX, b.y, b.x, b.y)
+    }
+    path.close()
+    return path
+}

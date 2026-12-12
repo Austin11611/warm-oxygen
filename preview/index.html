@@ -1,0 +1,1473 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>暖氧手记 · Android 直板机 & Galaxy Z Fold8 交互预览</title>
+<style>
+  :root {
+    --canvas: #FAF5EF;
+    --card: #FFFDF9;
+    --surface-soft: #F4EAE0;
+    --border: #EBDED0;
+    --divider: #F0E5D9;
+    --ink-primary: #2E241E;
+    --ink-secondary: #6B5A4F;
+    --ink-muted: #8C7B70;
+    --post: #C85F42;
+    --post-bright: #D97254;
+    --post-soft: #FBECE6;
+    --pre: #6E8077;
+    --pre-soft: #ECF1EE;
+    --positive: #3E6F50;
+    --positive-soft: #E9F3EC;
+    --attention: #B34436;
+    --attention-soft: #FAEAE7;
+    --ribbon-top: rgba(229, 164, 106, 0.30);
+    --ribbon-bottom: rgba(217, 114, 84, 0.08);
+    --comfort-band: rgba(62, 111, 80, 0.08);
+    --stage-bg: #EFE7DD;
+    --bezel: #221C18;
+    --shadow-card: 0 6px 20px rgba(72, 46, 28, 0.05);
+  }
+
+  [data-theme="dark"] {
+    --canvas: #1A1512;
+    --card: #251F1B;
+    --surface-soft: #302722;
+    --border: #3D322B;
+    --divider: #332A24;
+    --ink-primary: #F4ECE3;
+    --ink-secondary: #C3B4A7;
+    --ink-muted: #96877B;
+    --post: #E88263;
+    --post-bright: #F09A7E;
+    --post-soft: #3D261F;
+    --pre: #93ABA0;
+    --pre-soft: #25302B;
+    --positive: #7BB38E;
+    --positive-soft: #203227;
+    --attention: #E2786B;
+    --attention-soft: #3D221F;
+    --ribbon-top: rgba(232, 130, 99, 0.28);
+    --ribbon-bottom: rgba(147, 171, 160, 0.08);
+    --comfort-band: rgba(123, 179, 142, 0.12);
+    --stage-bg: #130F0D;
+    --bezel: #0E0B09;
+    --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.28);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", sans-serif;
+    background: var(--stage-bg);
+    color: var(--ink-primary);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px 16px 36px;
+    transition: background 240ms ease, color 240ms ease;
+  }
+
+  .tnum { font-variant-numeric: tabular-nums; }
+  .serif { font-family: "Songti SC", "Noto Serif SC", Georgia, serif; }
+
+  /* Top Stage Switcher Bar */
+  .stage-bar {
+    width: 100%;
+    max-width: 1020px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 18px;
+    padding: 12px 16px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    box-shadow: var(--shadow-card);
+  }
+
+  .stage-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .stage-dot {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, var(--post-bright), var(--post));
+    box-shadow: 0 0 0 4px var(--post-soft);
+  }
+  .stage-brand h1 { font-size: 15px; font-weight: 600; }
+  .stage-brand span { font-size: 12px; color: var(--ink-secondary); }
+
+  .segmented {
+    display: inline-flex;
+    background: var(--surface-soft);
+    padding: 4px;
+    border-radius: 14px;
+    gap: 4px;
+  }
+  .segmented button {
+    border: none;
+    background: transparent;
+    color: var(--ink-secondary);
+    padding: 7px 13px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 180ms ease, color 180ms ease;
+  }
+  .segmented button.active {
+    background: var(--card);
+    color: var(--ink-primary);
+    font-weight: 600;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
+  }
+
+  .theme-btn {
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--ink-primary);
+    border-radius: 12px;
+    padding: 8px 12px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Device Frame */
+  .device-shell {
+    position: relative;
+    background: var(--bezel);
+    border-radius: 42px;
+    padding: 12px;
+    box-shadow: 0 28px 65px rgba(32, 20, 12, 0.24), 0 0 0 1px rgba(255,255,255,0.08) inset;
+    transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 360ms ease;
+    max-width: 100%;
+  }
+  .device-shell.slab { width: 414px; }
+  .device-shell.fold-cover { width: 374px; border-radius: 36px; }
+  .device-shell.fold-unfolded { width: 960px; border-radius: 32px; }
+
+  .device-screen {
+    position: relative;
+    background: var(--canvas);
+    border-radius: 32px;
+    height: 800px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: background 240ms ease;
+  }
+  .device-shell.fold-unfolded .device-screen { border-radius: 22px; }
+
+  /* Subtle center hinge indicator on unfolded Z Fold8 */
+  .hinge-crease {
+    display: none;
+    position: absolute;
+    top: 0; bottom: 0;
+    left: calc(50% + 36px);
+    width: 18px;
+    transform: translateX(-50%);
+    pointer-events: none;
+    z-index: 5;
+    background: linear-gradient(90deg, transparent, rgba(0,0,0,0.045) 48%, rgba(255,255,255,0.06) 52%, transparent);
+  }
+  .device-shell.fold-unfolded .hinge-crease { display: block; }
+
+  /* Status Bar */
+  .status-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 24px 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-secondary);
+    flex-shrink: 0;
+  }
+
+  /* App Shell */
+  .app-body {
+    flex: 1;
+    display: flex;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* Navigation Rail (Z Fold8 Unfolded) */
+  .nav-rail {
+    display: none;
+    width: 76px;
+    background: var(--card);
+    border-right: 1px solid var(--border);
+    flex-direction: column;
+    align-items: center;
+    padding: 14px 8px;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .device-shell.fold-unfolded .nav-rail { display: flex; }
+
+  .rail-fab {
+    width: 52px; height: 52px;
+    border-radius: 18px;
+    border: none;
+    background: var(--post);
+    color: #fff;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    margin-bottom: 10px;
+    box-shadow: 0 8px 18px rgba(200, 95, 66, 0.30);
+    transition: transform 140ms ease;
+  }
+  .rail-fab:active { transform: scale(0.96); }
+
+  .nav-item {
+    border: none;
+    background: transparent;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border-radius: 14px;
+    padding: 8px 10px;
+    min-width: 56px;
+    min-height: 48px;
+    font-size: 11px;
+    font-weight: 500;
+    transition: background 160ms ease, color 160ms ease;
+  }
+  .nav-item.active {
+    background: var(--post-soft);
+    color: var(--post);
+    font-weight: 600;
+  }
+
+  /* Main Scroll Canvas */
+  .main-stage {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 18px 24px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+  .device-shell.fold-cover .main-stage { padding: 8px 13px 24px; }
+  .device-shell.fold-unfolded .main-stage {
+    padding: 8px 24px 20px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Dual Pane Split on Unfolded Z Fold8 */
+  .dual-panes {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .device-shell.fold-unfolded .dual-panes {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 0.95fr 1.05fr;
+    gap: 28px;
+    overflow: hidden;
+  }
+  .pane {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .device-shell.fold-unfolded .pane {
+    overflow-y: auto;
+    padding-bottom: 18px;
+    scrollbar-width: thin;
+  }
+
+  /* Bottom Bar (Slab + Cover) */
+  .bottom-nav {
+    display: flex;
+    justify-content: space-around;
+    align-items: center;
+    background: var(--card);
+    border-top: 1px solid var(--border);
+    padding: 8px 12px 12px;
+    flex-shrink: 0;
+  }
+  .device-shell.fold-unfolded .bottom-nav { display: none; }
+
+  /* Header */
+  .app-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+    flex-shrink: 0;
+  }
+  .header-left { display: flex; align-items: center; gap: 12px; }
+  .breath-orb {
+    width: 44px; height: 44px; border-radius: 50%;
+    background: radial-gradient(circle, var(--post-bright) 0%, var(--post) 42%, rgba(217,114,84,0.22) 64%, transparent 74%);
+    animation: breathe 4.2s ease-in-out infinite;
+    flex-shrink: 0;
+  }
+  @keyframes breathe {
+    0%, 100% { transform: scale(0.88); opacity: 0.9; }
+    50% { transform: scale(1.04); opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .breath-orb { animation: none; }
+  }
+  .brand-kicker { font-size: 12px; font-weight: 600; color: var(--post); }
+  .greeting-title { font-size: 21px; font-weight: 600; line-height: 1.25; }
+
+  .icon-pill-btn {
+    width: 44px; height: 44px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--ink-secondary);
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+
+  /* Warm Card */
+  .warm-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 26px;
+    padding: 18px;
+    box-shadow: var(--shadow-card);
+  }
+  .card-title { font-size: 17px; font-weight: 600; color: var(--ink-primary); }
+  .card-sub { font-size: 12.5px; color: var(--ink-secondary); margin-top: 2px; }
+
+  /* Hero Pre->Post Display */
+  .spo2-hero-box {
+    margin: 14px 0;
+    border-radius: 20px;
+    padding: 16px 18px;
+    background: linear-gradient(90deg, var(--pre-soft), var(--post-soft));
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .spo2-col-label { font-size: 12px; font-weight: 600; }
+  .spo2-big { font-size: 38px; font-weight: 700; line-height: 1.1; letter-spacing: -0.02em; }
+  .spo2-unit { font-size: 16px; font-weight: 600; opacity: 0.8; margin-left: 2px; }
+  .delta-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--positive-soft);
+    color: var(--positive);
+  }
+  .delta-pill.neg { background: var(--attention-soft); color: var(--attention); }
+
+  .hero-actions {
+    display: flex;
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .btn-primary {
+    flex: 1.3;
+    height: 50px;
+    border-radius: 16px;
+    border: none;
+    background: var(--post);
+    color: #fff;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: opacity 150ms ease, transform 120ms ease;
+  }
+  .btn-primary:active { transform: scale(0.985); }
+  .btn-secondary {
+    flex: 1;
+    height: 50px;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    background: var(--surface-soft);
+    color: var(--ink-primary);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .pending-banner {
+    background: var(--post-soft);
+    border: 1.5px solid var(--post);
+    border-radius: 22px;
+    padding: 14px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    cursor: pointer;
+  }
+
+  /* Chart Controls */
+  .pill-switch {
+    display: flex;
+    background: var(--surface-soft);
+    padding: 4px;
+    border-radius: 14px;
+    gap: 4px;
+    margin: 12px 0;
+  }
+  .pill-switch button {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--ink-secondary);
+    padding: 7px 6px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .pill-switch button.active {
+    background: var(--card);
+    color: var(--ink-primary);
+    font-weight: 600;
+  }
+
+  .inspector-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--surface-soft);
+    border-radius: 16px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+  }
+  .step-btn {
+    width: 36px; height: 36px;
+    border-radius: 10px;
+    border: none;
+    background: var(--card);
+    color: var(--ink-primary);
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+  .step-btn:disabled { opacity: 0.35; cursor: default; }
+
+  .chart-svg { width: 100%; display: block; user-select: none; touch-action: pan-y; }
+
+  .legend-row {
+    display: flex;
+    justify-content: center;
+    gap: 16px;
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+  .dot-swatch { width: 9px; height: 9px; border-radius: 50%; }
+  .dash-swatch { width: 14px; height: 3px; border-radius: 2px; border-top: 2.5px dashed var(--pre); }
+
+  .summary-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    background: var(--canvas);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 10px 8px;
+    margin-top: 12px;
+    text-align: center;
+  }
+  .summary-strip .lbl { font-size: 11px; color: var(--ink-secondary); }
+  .summary-strip .val { font-size: 17px; font-weight: 700; margin-top: 2px; }
+
+  /* Journal List */
+  .group-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin: 6px 0 2px;
+  }
+  .group-tag {
+    background: var(--surface-soft);
+    padding: 5px 11px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .record-item {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .record-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--ink-secondary); }
+  .record-vals { display: flex; justify-content: space-between; align-items: center; }
+  .tag-chip { background: var(--surface-soft); padding: 2px 8px; border-radius: 8px; font-size: 11px; color: var(--ink-secondary); }
+
+  /* Modal Sheet inside device screen */
+  .modal-scrim {
+    position: absolute;
+    inset: 0;
+    background: rgba(24, 16, 12, 0.45);
+    display: none;
+    align-items: flex-end;
+    justify-content: center;
+    z-index: 20;
+    backdrop-filter: blur(2px);
+  }
+  .modal-scrim.open { display: flex; }
+  .modal-sheet {
+    width: 100%;
+    max-width: 520px;
+    max-height: 88%;
+    overflow-y: auto;
+    background: var(--canvas);
+    border-radius: 28px 28px 0 0;
+    border-top: 1px solid var(--border);
+    padding: 18px 18px 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .picker-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 14px;
+  }
+  .stepper-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 10px 0 8px;
+  }
+  .circle-step {
+    width: 48px; height: 48px;
+    border-radius: 50%;
+    border: none;
+    background: var(--surface-soft);
+    color: var(--ink-primary);
+    font-size: 22px;
+    font-weight: 600;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+  .preset-row {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .preset-chip {
+    border: none;
+    border-radius: 10px;
+    padding: 7px 4px;
+    background: var(--surface-soft);
+    color: var(--ink-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .preset-chip.active-pre { background: var(--pre); color: #fff; }
+  .preset-chip.active-post { background: var(--post); color: #fff; }
+
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--post);
+    cursor: pointer;
+  }
+  input[type="range"].pre-range { accent-color: var(--pre); }
+
+  .toast {
+    position: absolute;
+    bottom: 84px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--ink-primary);
+    color: var(--canvas);
+    padding: 10px 18px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 500;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 220ms ease;
+    z-index: 30;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div class="stage-bar">
+  <div class="stage-brand">
+    <div class="stage-dot"></div>
+    <div>
+      <h1>暖氧手记 · WarmOxygen 交互预览</h1>
+      <span>Android 原生 Jetpack Compose 1:1 界面与图表模拟</span>
+    </div>
+  </div>
+
+  <div class="segmented" role="tablist" aria-label="设备形态切换">
+    <button id="btn-slab" class="active" onclick="setDevice('slab')">直板机 (390dp)</button>
+    <button id="btn-cover" onclick="setDevice('fold-cover')">Z Fold8 外屏</button>
+    <button id="btn-unfolded" onclick="setDevice('fold-unfolded')">Z Fold8 展开双栏</button>
+  </div>
+
+  <button class="theme-btn" id="themeToggle" onclick="toggleTheme()">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+    <span id="themeLabel">晚安暖灯</span>
+  </button>
+</div>
+
+<div class="device-shell slab" id="deviceShell">
+  <div class="device-screen">
+    <div class="hinge-crease" aria-hidden="true"></div>
+
+    <div class="status-bar tnum">
+      <span id="clockText">09:42</span>
+      <span id="deviceBadge">直板机模式</span>
+      <span>5G · 96%</span>
+    </div>
+
+    <div class="app-body">
+      <!-- Left Navigation Rail (shown when Z Fold8 is Unfolded) -->
+      <aside class="nav-rail" aria-label="折叠屏侧边导航">
+        <button class="rail-fab" onclick="openModal('full')" title="记一次血氧" aria-label="记一次血氧">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <button class="nav-item active" data-tab="today" onclick="setTab('today')">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+          <span>守护</span>
+        </button>
+        <button class="nav-item" data-tab="charts" onclick="setTab('charts')">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>对比</span>
+        </button>
+        <button class="nav-item" data-tab="journal" onclick="setTab('journal')">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>手记</span>
+        </button>
+      </aside>
+
+      <!-- Main Adaptive Stage -->
+      <main class="main-stage" id="mainStage">
+        <header class="app-header">
+          <div class="header-left">
+            <div class="breath-orb" aria-hidden="true"></div>
+            <div>
+              <div class="brand-kicker">暖氧手记</div>
+              <div class="greeting-title serif" id="greetingText">午后暖阳，顺畅呼吸</div>
+            </div>
+          </div>
+          <button class="icon-pill-btn" onclick="copyDoctorSummary()" title="复制复诊摘要" aria-label="复制复诊摘要">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          </button>
+        </header>
+
+        <div class="dual-panes" id="contentRoot"></div>
+      </main>
+    </div>
+
+    <!-- Bottom Navigation Bar (Slab & Z Fold8 Cover Screen) -->
+    <nav class="bottom-nav" aria-label="底部导航">
+      <button class="nav-item active" data-tab="today" onclick="setTab('today')">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+        <span>今日守护</span>
+      </button>
+      <button class="nav-item" data-tab="charts" onclick="setTab('charts')">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span>趋势对比</span>
+      </button>
+      <button class="nav-item" data-tab="journal" onclick="setTab('journal')">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span>暖氧手记</span>
+      </button>
+    </nav>
+
+    <!-- Record Modal Sheet -->
+    <div class="modal-scrim" id="recordModal" onclick="if(event.target===this) closeModal()">
+      <div class="modal-sheet" id="modalContent"></div>
+    </div>
+
+    <div class="toast" id="toast">已保存今天这份温暖的记录</div>
+  </div>
+</div>
+
+<script>
+// --- Data & 5-Day Grouping Engine (mirrors OxygenAnalytics.kt) ---
+const STORAGE_KEY = "warm_oxygen_preview_v1";
+
+function buildDefaultRecords() {
+  const baseDate = new Date(2026, 11, 11); // 2026-12-11
+  const raw = [
+    [89,94,"略微疲惫",40,"上午吸氧后呼吸顺畅了许多"],
+    [90,95,"轻松些了",35,"午后晒着太阳吸氧，很放松"],
+    [90,94,"状态平稳",35,"晚上睡前吸氧，夜里睡得踏实"],
+    [91,95,"轻松些了",30,"今天精神比前几天更好"],
+    [90,96,"很舒服",30,"吸氧后指尖暖暖的"],
+    [91,96,"轻松些了",30,"散步回来休息了一会再吸氧"],
+    [92,96,"状态平稳",30,"今天胃口不错，血氧也很稳"],
+    [91,97,"很舒服",30,"下午听着轻音乐吸氧半小时"],
+    [92,97,"很舒服",30,"感觉胸口轻松很多"],
+    [92,96,"轻松些了",30,"降温了，在暖和的室内吸氧"],
+    [92,97,"很舒服",25,"早起测完血氧很安心"],
+    [93,97,"很舒服",30,"吸氧后和家人聊了会天"],
+    [92,98,"很舒服",25,"今天状态特别好，气色红润"],
+    [93,98,"轻松些了",30,"午休后吸氧，神清气爽"],
+    [93,98,"很舒服",25,"坚持每天记录，一步步越来越好"]
+  ];
+  return raw.map((r, i) => {
+    const d = new Date(baseDate);
+    d.setDate(baseDate.getDate() - (raw.length - 1 - i));
+    const dateKey = fmtISO(d);
+    return {
+      id: i + 1,
+      dateKey,
+      time: `${String(9 + (i % 3) * 4).padStart(2,"0")}:${i % 2 === 0 ? "20" : "45"}`,
+      pre: r[0],
+      post: r[1],
+      feeling: r[2],
+      duration: r[3],
+      note: r[4]
+    };
+  }).reverse();
+}
+
+function fmtISO(d) {
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+}
+function parseISO(s) {
+  const [y,m,d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+function shortDate(d) { return `${d.getMonth()+1}/${d.getDate()}`; }
+function fullDate(d) { return `${d.getMonth()+1}月${d.getDate()}日`; }
+
+let state = {
+  records: JSON.parse(localStorage.getItem(STORAGE_KEY) || "null") || buildDefaultRecords(),
+  device: "slab",
+  tab: "today",
+  theme: "light",
+  curveRange: 15,
+  selectedCurveIdx: null,
+  comparisonMode: "within", // "within" | "across"
+  selectedGroupIdx: null,
+  selectedSlotIdx: 4,
+  modalMode: "full",
+  draftPre: 92,
+  draftPost: 97,
+  draftDur: 30,
+  draftFeeling: "很舒服",
+  draftNote: ""
+};
+
+function persist() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state.records));
+}
+
+function buildDailySummaries(records) {
+  const map = new Map();
+  records.forEach(r => {
+    if (!map.has(r.dateKey)) map.set(r.dateKey, []);
+    map.get(r.dateKey).push(r);
+  });
+  return Array.from(map.keys()).sort().map(key => {
+    const list = map.get(key);
+    const avgPre = list.reduce((a,b) => a + b.pre, 0) / list.length;
+    const completed = list.filter(x => x.post != null);
+    const avgPost = completed.length ? completed.reduce((a,b) => a + b.post, 0) / completed.length : null;
+    const totalDur = list.reduce((a,b) => a + (b.duration || 30), 0);
+    return {
+      dateKey: key,
+      date: parseISO(key),
+      avgPre,
+      avgPost,
+      avgDelta: avgPost != null ? avgPost - avgPre : null,
+      totalDur,
+      count: list.length,
+      records: list
+    };
+  });
+}
+
+function buildFiveDayGroups(daily) {
+  if (!daily.length) return [];
+  const byKey = new Map(daily.map(d => [d.dateKey, d]));
+  const anchor = daily[0].date;
+  const latest = daily[daily.length - 1].date;
+  const spanDays = Math.round((latest - anchor) / 86400000);
+  const groupCount = Math.floor(spanDays / 5) + 1;
+
+  const groups = [];
+  for (let g = 0; g < groupCount; g++) {
+    const start = new Date(anchor); start.setDate(anchor.getDate() + g * 5);
+    const end = new Date(start); end.setDate(start.getDate() + 4);
+    const slots = [];
+    for (let o = 0; o < 5; o++) {
+      const sd = new Date(start); sd.setDate(start.getDate() + o);
+      slots.push({ date: sd, summary: byKey.get(fmtISO(sd)) || null });
+    }
+    const filled = slots.filter(s => s.summary).map(s => s.summary);
+    const comp = filled.filter(d => d.avgPost != null);
+    const avgPre = filled.length ? filled.reduce((a,b) => a + b.avgPre, 0) / filled.length : null;
+    const avgPost = comp.length ? comp.reduce((a,b) => a + b.avgPost, 0) / comp.length : null;
+    const avgDelta = comp.length ? comp.reduce((a,b) => a + (b.avgPost - b.avgPre), 0) / comp.length : null;
+    groups.push({
+      groupNumber: g + 1,
+      start, end, slots,
+      title: `第${g + 1}组 · ${shortDate(start)} – ${shortDate(end)}`,
+      rangeLabel: `${shortDate(start)}–${shortDate(end)}`,
+      avgPre, avgPost, avgDelta,
+      recordedDays: filled.length
+    });
+  }
+  return groups;
+}
+
+function warmFeedback(latest) {
+  if (!latest) return { h: "准备好记录今天的第一次呼吸了吗", s: "点按下方按钮，几秒钟就能记下吸氧前后的血氧变化。" };
+  if (latest.post == null) return { h: "正在安心吸氧中", s: `吸氧前 ${latest.pre}% 已记好，吸氧结束后记得回来补记一下哦。` };
+  const d = latest.post - latest.pre;
+  if (latest.post >= 95 && d >= 3) return { h: "血氧回升很棒，状态安稳", s: `吸氧后提升了 ${d}%，每一次认真呼吸都在悄悄积蓄力量。` };
+  if (latest.post >= 95) return { h: "血氧在舒适区间，继续保持", s: `吸氧后达到 ${latest.post}%，今天也请放慢节奏、好好休息。` };
+  if (latest.post >= 90) return { h: "血氧稳步回升中，多休息一会", s: `吸氧后为 ${latest.post}%（${d>=0?"+":""}${d}%），可以深缓呼吸并留意体感。` };
+  return { h: "血氧偏低，请多留意休息与呼吸", s: `吸氧后为 ${latest.post}%，如有胸闷气短建议及时联系家人或医生。` };
+}
+
+// --- SVG Chart Renderers ---
+function renderCurveChartCard(daily) {
+  const sliced = state.curveRange === 0 ? daily : daily.slice(-state.curveRange);
+  const idx = state.selectedCurveIdx == null ? Math.max(0, sliced.length - 1) : Math.min(state.selectedCurveIdx, Math.max(0, sliced.length - 1));
+  const active = sliced[idx];
+
+  const W = 380, H = 205, lPad = 36, rPad = 14, tPad = 14, bPad = 26;
+  const pW = W - lPad - rPad, pH = H - tPad - bPad;
+  const vals = sliced.flatMap(d => [d.avgPre, d.avgPost].filter(v => v != null));
+  const minV = Math.max(76, Math.floor(((Math.min(...vals, 88)) - 3) / 2) * 2);
+  const maxV = 100;
+  const span = Math.max(8, maxV - minV);
+  const xFor = i => sliced.length <= 1 ? lPad + pW/2 : lPad + (i / (sliced.length - 1)) * pW;
+  const yFor = v => tPad + pH * (1 - Math.max(0, Math.min(1, (v - minV) / span)));
+
+  const prePts = sliced.map((d,i) => [xFor(i), yFor(d.avgPre)]);
+  const postPts = sliced.map((d,i) => d.avgPost != null ? [xFor(i), yFor(d.avgPost)] : null);
+
+  function smoothPath(pts) {
+    const valid = pts.filter(Boolean);
+    if (valid.length < 2) return "";
+    let d = `M ${valid[0][0].toFixed(1)} ${valid[0][1].toFixed(1)}`;
+    for (let i = 0; i < valid.length - 1; i++) {
+      const [x0,y0] = valid[i], [x1,y1] = valid[i+1];
+      const mx = ((x0 + x1) / 2).toFixed(1);
+      d += ` C ${mx} ${y0.toFixed(1)}, ${mx} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
+    }
+    return d;
+  }
+
+  let ribbonD = "";
+  if (postPts.every(Boolean) && postPts.length >= 2) {
+    ribbonD = smoothPath(postPts) + ` L ${prePts[prePts.length-1][0].toFixed(1)} ${prePts[prePts.length-1][1].toFixed(1)}`;
+    for (let i = prePts.length - 1; i >= 1; i--) {
+      const [x0,y0] = prePts[i], [x1,y1] = prePts[i-1];
+      const mx = ((x0 + x1) / 2).toFixed(1);
+      ribbonD += ` C ${mx} ${y0.toFixed(1)}, ${mx} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
+    }
+    ribbonD += " Z";
+  }
+
+  const ticks = [100, 95, 90, 85, 80].filter(t => t >= minV);
+  const stepX = Math.max(1, Math.ceil(sliced.length / 5));
+
+  return `
+    <section class="warm-card">
+      <div class="card-title">血氧变化曲线</div>
+      <div class="card-sub">暖色色带越宽，说明吸氧带来的血氧回升越明显</div>
+
+      <div class="pill-switch">
+        ${[[7,"近7天"],[15,"近15天"],[30,"近30天"],[0,"全部"]].map(([r,lbl]) =>
+          `<button class="${state.curveRange===r?"active":""}" onclick="setCurveRange(${r})">${lbl}</button>`
+        ).join("")}
+      </div>
+
+      ${active ? `
+      <div class="inspector-bar tnum">
+        <button class="step-btn" ${idx<=0?"disabled":""} onclick="stepCurve(${idx-1})" aria-label="前一天">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+        <div style="text-align:center;">
+          <div style="font-size:12.5px;font-weight:600;">${fullDate(active.date)}</div>
+          <div style="display:flex;align-items:center;justify-content:center;gap:8px;margin-top:3px;">
+            <span style="color:var(--pre);font-weight:700;">前 ${Math.round(active.avgPre)}%</span>
+            <span style="color:var(--ink-muted);">→</span>
+            <span style="color:var(--post);font-weight:700;">${active.avgPost!=null ? "后 "+Math.round(active.avgPost)+"%" : "吸氧中"}</span>
+            ${active.avgDelta!=null ? `<span class="delta-pill ${active.avgDelta<0?"neg":""}">${active.avgDelta>=0?"+":""}${active.avgDelta.toFixed(1)}%</span>` : ""}
+          </div>
+        </div>
+        <button class="step-btn" ${idx>=sliced.length-1?"disabled":""} onclick="stepCurve(${idx+1})" aria-label="后一天">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>
+      </div>` : ""}
+
+      <svg class="chart-svg tnum" viewBox="0 0 ${W} ${H}">
+        <defs>
+          <linearGradient id="warmRibbon" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--post-bright)" stop-opacity="0.30"/>
+            <stop offset="100%" stop-color="var(--post)" stop-opacity="0.06"/>
+          </linearGradient>
+          <linearGradient id="postStroke" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="var(--post)"/>
+            <stop offset="100%" stop-color="var(--post-bright)"/>
+          </linearGradient>
+        </defs>
+
+        <!-- Comfort Band 95-100 -->
+        <rect x="${lPad}" y="${yFor(100)}" width="${pW}" height="${Math.max(0, yFor(Math.max(95,minV)) - yFor(100))}" fill="var(--comfort-band)" rx="4"/>
+
+        <!-- Horizontal Grid -->
+        ${ticks.map(t => {
+          const y = yFor(t);
+          return `
+            <line x1="${lPad}" y1="${y}" x2="${W-rPad}" y2="${y}" stroke="${t===90?"var(--attention)":"var(--divider)"}" stroke-opacity="${t===90?0.25:1}" stroke-width="1" ${t===90?'stroke-dasharray="5 5"':""}/>
+            <text x="2" y="${y+3.5}" font-size="10.5" fill="var(--ink-muted)">${t}%</text>
+          `;
+        }).join("")}
+
+        <!-- Therapeutic Ribbon -->
+        ${ribbonD ? `<path d="${ribbonD}" fill="url(#warmRibbon)"/>` : ""}
+
+        <!-- Pre Curve (dashed sage) -->
+        <path d="${smoothPath(prePts)}" fill="none" stroke="var(--pre)" stroke-width="2.3" stroke-dasharray="6 4" stroke-linecap="round"/>
+
+        <!-- Post Curve (luminous terracotta) -->
+        <path d="${smoothPath(postPts)}" fill="none" stroke="var(--post-bright)" stroke-opacity="0.22" stroke-width="7.5" stroke-linecap="round"/>
+        <path d="${smoothPath(postPts)}" fill="none" stroke="url(#postStroke)" stroke-width="3" stroke-linecap="round"/>
+
+        <!-- Selected Guide Line -->
+        ${active ? `<line x1="${xFor(idx)}" y1="${tPad}" x2="${xFor(idx)}" y2="${tPad+pH}" stroke="var(--post)" stroke-opacity="0.32" stroke-width="1.5" stroke-dasharray="4 4"/>` : ""}
+
+        <!-- Data Points & Hit Targets -->
+        ${sliced.map((d,i) => {
+          const cx = xFor(i);
+          const sel = i === idx;
+          const pyPre = yFor(d.avgPre);
+          const pyPost = d.avgPost != null ? yFor(d.avgPost) : null;
+          const showLbl = i === 0 || i === sliced.length - 1 || i % stepX === 0;
+          return `
+            ${sel ? `<circle cx="${cx}" cy="${pyPre}" r="9" fill="var(--pre)" fill-opacity="0.20"/>` : ""}
+            <circle cx="${cx}" cy="${pyPre}" r="${sel?4.8:3.1}" fill="var(--pre)" stroke="var(--card)" stroke-width="2"/>
+            ${pyPost!=null ? `
+              ${sel ? `<circle cx="${cx}" cy="${pyPost}" r="10" fill="var(--post)" fill-opacity="0.22"/>` : ""}
+              <circle cx="${cx}" cy="${pyPost}" r="${sel?5.4:3.6}" fill="var(--post)" stroke="var(--card)" stroke-width="2.2"/>
+            ` : ""}
+            ${showLbl ? `<text x="${cx}" y="${H-6}" text-anchor="middle" font-size="10.5" fill="${sel?"var(--ink-primary)":"var(--ink-muted)"}" font-weight="${sel?600:400}">${shortDate(d.date)}</text>` : ""}
+            <rect x="${cx - Math.max(12, pW/(sliced.length*2))}" y="${tPad}" width="${Math.max(24, pW/sliced.length)}" height="${pH}" fill="transparent" style="cursor:pointer" onclick="stepCurve(${i})"/>
+          `;
+        }).join("")}
+      </svg>
+
+      <div class="legend-row">
+        <span class="legend-item"><span class="dash-swatch"></span>吸氧前</span>
+        <span class="legend-item"><span class="dot-swatch" style="background:var(--post)"></span>吸氧后</span>
+        <span class="legend-item"><span style="width:12px;height:8px;border-radius:3px;background:var(--positive-soft);display:inline-block"></span>舒适区 95%+</span>
+      </div>
+    </section>
+  `;
+}
+
+function renderFiveDayComparisonCard(groups) {
+  const gIdx = state.selectedGroupIdx == null ? Math.max(0, groups.length - 1) : Math.min(state.selectedGroupIdx, Math.max(0, groups.length - 1));
+  const active = groups[gIdx];
+  if (!active) return "";
+
+  const W = 380, H = 212, tPad = 28, bPad = 32;
+  const pH = H - tPad - bPad, baseY = tPad + pH;
+
+  let svgInner = "";
+  if (state.comparisonMode === "within") {
+    const slotW = W / 5;
+    const barW = 18, gap = 5;
+    const minV = 82, maxV = 100, span = maxV - minV;
+    const hFor = v => pH * Math.max(0.08, Math.min(1, (v - minV) / span));
+    const y95 = baseY - hFor(95);
+
+    svgInner += `
+      <defs>
+        <linearGradient id="postBarGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--post-bright)"/>
+          <stop offset="100%" stop-color="var(--post)"/>
+        </linearGradient>
+      </defs>
+      <line x1="6" y1="${y95}" x2="${W-6}" y2="${y95}" stroke="var(--positive)" stroke-opacity="0.32" stroke-width="1.2" stroke-dasharray="5 5"/>
+      <line x1="6" y1="${baseY}" x2="${W-6}" y2="${baseY}" stroke="var(--divider)" stroke-width="1.3"/>
+    `;
+
+    active.slots.forEach((slot, i) => {
+      const cx = slotW * i + slotW / 2;
+      const hi = i === state.selectedSlotIdx && slot.summary;
+      if (hi) {
+        svgInner += `<rect x="${slotW*i+4}" y="${tPad-18}" width="${slotW-8}" height="${pH+22}" rx="14" fill="var(--surface-soft)" fill-opacity="0.72"/>`;
+      }
+      if (!slot.summary) {
+        const gh = pH * 0.34;
+        svgInner += `
+          <rect x="${cx-14}" y="${baseY-gh}" width="28" height="${gh}" rx="9" fill="none" stroke="var(--border)" stroke-dasharray="4 4" stroke-width="1.5"/>
+          <text x="${cx}" y="${baseY-gh/2+4}" text-anchor="middle" font-size="10" fill="var(--ink-muted)">待记</text>
+        `;
+      } else {
+        const preH = hFor(slot.summary.avgPre);
+        const preX = cx - barW - gap/2;
+        const preTop = baseY - preH;
+        svgInner += `
+          <rect x="${preX}" y="${preTop}" width="${barW}" height="${preH}" rx="${barW/2}" fill="var(--pre)" fill-opacity="${hi?1:0.84}"/>
+          <text x="${preX+barW/2}" y="${preTop-4}" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--pre)">${Math.round(slot.summary.avgPre)}</text>
+        `;
+        if (slot.summary.avgPost != null) {
+          const postH = hFor(slot.summary.avgPost);
+          const postX = cx + gap/2;
+          const postTop = baseY - postH;
+          const d = Math.round(slot.summary.avgPost - slot.summary.avgPre);
+          const badgeY = Math.max(2, Math.min(preTop, postTop) - 27);
+          svgInner += `
+            <rect x="${postX}" y="${postTop}" width="${barW}" height="${postH}" rx="${barW/2}" fill="url(#postBarGrad)"/>
+            <text x="${postX+barW/2}" y="${postTop-4}" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--post)">${Math.round(slot.summary.avgPost)}</text>
+            <rect x="${cx-16}" y="${badgeY}" width="32" height="16" rx="8" fill="${d>=0?"var(--positive-soft)":"var(--attention-soft)"}"/>
+            <text x="${cx}" y="${badgeY+11.5}" text-anchor="middle" font-size="10" font-weight="700" fill="${d>=0?"var(--positive)":"var(--attention)"}">${d>=0?"+":""}${d}</text>
+          `;
+        }
+      }
+      svgInner += `
+        <text x="${cx}" y="${baseY+18}" text-anchor="middle" font-size="11.5" font-weight="${hi?600:400}" fill="${hi?"var(--ink-primary)":"var(--ink-secondary)"}">${shortDate(slot.date)}</text>
+        <rect x="${slotW*i}" y="0" width="${slotW}" height="${H}" fill="transparent" style="cursor:pointer" onclick="selectSlot(${i})"/>
+      `;
+    });
+  } else {
+    // Across 5-day groups vertical dumbbell lift chart
+    const vis = groups.slice(-6);
+    const offset = groups.length - vis.length;
+    const slotW = W / Math.max(1, vis.length);
+    const minV = 84, maxV = 100, span = maxV - minV;
+    const yFor = v => tPad + pH * (1 - Math.max(0.05, Math.min(1, (v - minV) / span)));
+
+    svgInner += `
+      <defs>
+        <linearGradient id="liftBridge" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--post)"/>
+          <stop offset="100%" stop-color="var(--pre)"/>
+        </linearGradient>
+      </defs>
+      <line x1="6" y1="${yFor(95)}" x2="${W-6}" y2="${yFor(95)}" stroke="var(--positive)" stroke-opacity="0.32" stroke-width="1.2" stroke-dasharray="5 5"/>
+      <line x1="6" y1="${yFor(90)}" x2="${W-6}" y2="${yFor(90)}" stroke="var(--divider)" stroke-width="1.2" stroke-dasharray="5 5"/>
+    `;
+
+    vis.forEach((g, li) => {
+      const actualIdx = offset + li;
+      const sel = actualIdx === gIdx;
+      const cx = slotW * li + slotW / 2;
+      if (sel) {
+        svgInner += `<rect x="${slotW*li+6}" y="${tPad-16}" width="${slotW-12}" height="${pH+22}" rx="16" fill="var(--surface-soft)" fill-opacity="0.75"/>`;
+      }
+      if (g.avgPre != null && g.avgPost != null) {
+        const yPre = yFor(g.avgPre), yPost = yFor(g.avgPost);
+        svgInner += `
+          <line x1="${cx}" y1="${yPre}" x2="${cx}" y2="${yPost}" stroke="url(#liftBridge)" stroke-width="10" stroke-linecap="round"/>
+          <circle cx="${cx}" cy="${yPre}" r="6.5" fill="var(--pre)" stroke="var(--card)" stroke-width="2.5"/>
+          <circle cx="${cx}" cy="${yPost}" r="6.5" fill="var(--post)" stroke="var(--card)" stroke-width="2.5"/>
+          <text x="${cx}" y="${yPost-11}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--post)">${g.avgPost.toFixed(1)}</text>
+          <text x="${cx}" y="${yPre+18}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--pre)">${g.avgPre.toFixed(1)}</text>
+        `;
+      }
+      svgInner += `
+        <text x="${cx}" y="${baseY+14}" text-anchor="middle" font-size="11.5" font-weight="${sel?700:500}" fill="${sel?"var(--ink-primary)":"var(--ink-secondary)"}">第${g.groupNumber}组</text>
+        <text x="${cx}" y="${baseY+27}" text-anchor="middle" font-size="9.5" fill="var(--ink-muted)">${g.rangeLabel}</text>
+        <rect x="${slotW*li}" y="0" width="${slotW}" height="${H}" fill="transparent" style="cursor:pointer" onclick="selectGroup(${actualIdx})"/>
+      `;
+    });
+  }
+
+  return `
+    <section class="warm-card">
+      <div class="card-title">5天一组 · 吸氧前后对比</div>
+      <div class="card-sub">每 5 天自动归为一组，轻松对比每日及每阶段回升</div>
+
+      <div class="pill-switch">
+        <button class="${state.comparisonMode==="within"?"active":""}" onclick="setComparisonMode('within')">组内每日对比</button>
+        <button class="${state.comparisonMode==="across"?"active":""}" onclick="setComparisonMode('across')">各5天组均值</button>
+      </div>
+
+      ${state.comparisonMode === "within" ? `
+      <div class="inspector-bar tnum">
+        <button class="step-btn" ${gIdx<=0?"disabled":""} onclick="selectGroup(${gIdx-1})" aria-label="上一组5天">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+        <div style="text-align:center;">
+          <div style="font-size:14px;font-weight:600;">${active.title}</div>
+          <div style="font-size:11.5px;color:var(--ink-secondary);">已记录 ${active.recordedDays} / 5 天</div>
+        </div>
+        <button class="step-btn" ${gIdx>=groups.length-1?"disabled":""} onclick="selectGroup(${gIdx+1})" aria-label="下一组5天">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>
+      </div>` : ""}
+
+      <svg class="chart-svg tnum" viewBox="0 0 ${W} ${H}">${svgInner}</svg>
+
+      <div class="summary-strip tnum">
+        <div>
+          <div class="lbl">5天吸氧前均值</div>
+          <div class="val" style="color:var(--pre)">${active.avgPre!=null ? active.avgPre.toFixed(1)+"%" : "--"}</div>
+        </div>
+        <div>
+          <div class="lbl">5天吸氧后均值</div>
+          <div class="val" style="color:var(--post)">${active.avgPost!=null ? active.avgPost.toFixed(1)+"%" : "--"}</div>
+        </div>
+        <div>
+          <div class="lbl">平均回升</div>
+          <div class="val" style="color:var(--positive)">${active.avgDelta!=null ? (active.avgDelta>=0?"+":"")+active.avgDelta.toFixed(1)+"%" : "--"}</div>
+        </div>
+      </div>
+
+      <div class="legend-row">
+        <span class="legend-item"><span class="dot-swatch" style="background:var(--pre)"></span>吸氧前</span>
+        <span class="legend-item"><span class="dot-swatch" style="background:var(--post)"></span>吸氧后</span>
+        <span class="legend-item"><span class="dot-swatch" style="background:var(--positive)"></span>提升幅度</span>
+      </div>
+    </section>
+  `;
+}
+
+function renderHeroCard(latest, pending) {
+  const fb = warmFeedback(latest);
+  const delta = latest && latest.post != null ? latest.post - latest.pre : null;
+  return `
+    ${pending ? `
+      <div class="pending-banner" onclick="openModal('complete')">
+        <div>
+          <div style="font-size:14.5px;font-weight:600;">正在安心吸氧中 · 吸氧前 ${pending.pre}%</div>
+          <div style="font-size:12.5px;color:var(--ink-secondary);margin-top:2px;">吸氧完成后轻点这里，补记吸氧后血氧</div>
+        </div>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--post)" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+      </div>
+    ` : ""}
+
+    <section class="warm-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:13px;font-weight:600;color:var(--ink-secondary);">最近一次血氧守护</span>
+        ${delta != null ? `<span class="delta-pill ${delta<0?"neg":""} tnum">${delta>=0?"↑ 回升 +":"变化 "}${delta}%</span>` : ""}
+      </div>
+
+      <div class="spo2-hero-box tnum">
+        <div>
+          <div class="spo2-col-label" style="color:var(--pre)">吸氧前</div>
+          <div class="spo2-big" style="color:var(--pre)">${latest ? latest.pre : "--"}<span class="spo2-unit">%</span></div>
+        </div>
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--ink-muted)" stroke-width="2" stroke-linecap="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        <div style="text-align:right;">
+          <div class="spo2-col-label" style="color:var(--post)">吸氧后</div>
+          <div class="spo2-big" style="color:var(--post)">${latest && latest.post!=null ? latest.post : "--"}<span class="spo2-unit">%</span></div>
+        </div>
+      </div>
+
+      <div style="font-size:16.5px;font-weight:600;">${fb.h}</div>
+      <div style="font-size:13px;color:var(--ink-secondary);margin-top:4px;line-height:1.5;">${fb.s}</div>
+
+      <div class="hero-actions">
+        <button class="btn-primary" onclick="openModal('full')">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          记一次血氧
+        </button>
+        <button class="btn-secondary" onclick="openModal('pre')">先记吸氧前</button>
+      </div>
+    </section>
+  `;
+}
+
+function renderJournal(groups, limitGroups) {
+  const list = (limitGroups ? groups.slice(-limitGroups) : groups).slice().reverse();
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;">
+      <div>
+        <div class="card-title">暖氧手记明细</div>
+        <div class="card-sub">按 5 天一组清晰归档</div>
+      </div>
+      <button class="theme-btn" style="padding:6px 11px;font-size:12px;" onclick="copyDoctorSummary()">复诊摘要</button>
+    </div>
+    ${list.map(g => {
+      const recs = g.slots.filter(s => s.summary).flatMap(s => s.summary.records).slice().reverse();
+      if (!recs.length) return "";
+      return `
+        <div class="group-header">
+          <span class="group-tag tnum">${g.title}</span>
+          ${g.avgDelta != null ? `<span style="font-size:12px;color:var(--positive);font-weight:600;" class="tnum">平均 ${g.avgDelta>=0?"+":""}${g.avgDelta.toFixed(1)}%</span>` : ""}
+        </div>
+        ${recs.map(r => {
+          const d = r.post != null ? r.post - r.pre : null;
+          return `
+            <div class="record-item">
+              <div class="record-top tnum">
+                <span>${fullDate(parseISO(r.dateKey))} ${r.time}</span>
+                <span class="tag-chip">${r.feeling} · ${r.duration}分钟</span>
+              </div>
+              <div class="record-vals tnum">
+                <div style="font-size:17px;font-weight:700;">
+                  <span style="color:var(--pre)">前 ${r.pre}%</span>
+                  <span style="color:var(--ink-muted);margin:0 6px;">→</span>
+                  <span style="color:var(--post)">${r.post!=null ? "后 "+r.post+"%" : "吸氧中"}</span>
+                </div>
+                ${d != null ? `<span class="delta-pill ${d<0?"neg":""}">${d>=0?"+":""}${d}%</span>` : ""}
+              </div>
+              ${r.note ? `<div style="font-size:12.5px;color:var(--ink-secondary);">“${r.note}”</div>` : ""}
+            </div>
+          `;
+        }).join("")}
+      `;
+    }).join("")}
+  `;
+}
+
+function render() {
+  const daily = buildDailySummaries(state.records);
+  const groups = buildFiveDayGroups(daily);
+  const latest = state.records[0] || null;
+  const pending = state.records.find(r => r.post == null) || null;
+  const root = document.getElementById("contentRoot");
+
+  // Update active nav indicators
+  document.querySelectorAll(".nav-item").forEach(el => {
+    el.classList.toggle("active", el.dataset.tab === state.tab);
+  });
+
+  if (state.device === "fold-unfolded") {
+    // Z Fold8 Unfolded Dual-Pane: Left = Hero + Recent Journal, Right = Live Curve + 5-Day Comparison
+    const leftHtml = state.tab === "journal"
+      ? renderJournal(groups, null)
+      : renderHeroCard(latest, pending) + renderJournal(groups, 1);
+    const rightHtml = renderCurveChartCard(daily) + renderFiveDayComparisonCard(groups);
+    root.innerHTML = `<div class="pane">${leftHtml}</div><div class="pane">${rightHtml}</div>`;
+  } else {
+    // Compact Slab Phone or Z Fold8 Cover Screen
+    let html = "";
+    if (state.tab === "today") {
+      html = renderHeroCard(latest, pending) + renderCurveChartCard(daily) + renderFiveDayComparisonCard(groups);
+    } else if (state.tab === "charts") {
+      html = renderCurveChartCard(daily) + renderFiveDayComparisonCard(groups);
+    } else {
+      html = renderJournal(groups, null);
+    }
+    root.innerHTML = html;
+  }
+}
+
+// --- Modal Recorder ---
+function openModal(mode) {
+  const pending = state.records.find(r => r.post == null);
+  state.modalMode = mode === "complete" && pending ? "complete" : mode;
+  state.draftPre = pending && mode === "complete" ? pending.pre : 92;
+  state.draftPost = 97;
+  state.draftDur = 30;
+  state.draftFeeling = "很舒服";
+  state.draftNote = "";
+  renderModal();
+  document.getElementById("recordModal").classList.add("open");
+}
+
+function closeModal() {
+  document.getElementById("recordModal").classList.remove("open");
+}
+
+function renderModal() {
+  const m = state.modalMode;
+  const delta = state.draftPost - state.draftPre;
+  const el = document.getElementById("modalContent");
+  el.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <div style="font-size:18px;font-weight:700;">${m==="pre"?"先记下吸氧前血氧":m==="complete"?"吸氧结束，补记吸氧后":"记一次吸氧血氧"}</div>
+        <div style="font-size:12.5px;color:var(--ink-secondary);margin-top:2px;">点按加减号或滑块，无需键盘打字</div>
+      </div>
+      <button class="step-btn" onclick="closeModal()" aria-label="关闭">✕</button>
+    </div>
+
+    ${m !== "complete" ? `
+    <div class="picker-card tnum">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-weight:600;">吸氧前血氧</span>
+        <span class="tag-chip" style="background:var(--pre-soft);color:var(--pre);font-weight:600;">SpO₂</span>
+      </div>
+      <div class="stepper-row">
+        <button class="circle-step" onclick="adjDraft('pre',-1)">−</button>
+        <div style="font-size:38px;font-weight:700;color:var(--pre);">${state.draftPre}<span style="font-size:16px;">%</span></div>
+        <button class="circle-step" style="background:var(--pre-soft);color:var(--pre);" onclick="adjDraft('pre',1)">+</button>
+      </div>
+      <input class="pre-range" type="range" min="78" max="100" value="${state.draftPre}" oninput="setDraft('pre',this.value)"/>
+      <div class="preset-row">
+        ${[88,90,92,94,96].map(v => `<button class="preset-chip ${state.draftPre===v?"active-pre":""}" onclick="setDraft('pre',${v})">${v}%</button>`).join("")}
+      </div>
+    </div>` : `
+    <div class="picker-card tnum" style="background:var(--pre-soft);border-color:transparent;display:flex;justify-content:space-between;align-items:center;">
+      <span style="font-size:13px;color:var(--ink-secondary);">本次已记的吸氧前血氧</span>
+      <span style="font-size:22px;font-weight:700;color:var(--pre);">${state.draftPre}%</span>
+    </div>`}
+
+    ${m !== "pre" ? `
+    <div class="picker-card tnum">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-weight:600;">吸氧后血氧</span>
+        <span class="tag-chip" style="background:var(--post-soft);color:var(--post);font-weight:600;">SpO₂</span>
+      </div>
+      <div class="stepper-row">
+        <button class="circle-step" onclick="adjDraft('post',-1)">−</button>
+        <div style="font-size:38px;font-weight:700;color:var(--post);">${state.draftPost}<span style="font-size:16px;">%</span></div>
+        <button class="circle-step" style="background:var(--post-soft);color:var(--post);" onclick="adjDraft('post',1)">+</button>
+      </div>
+      <input type="range" min="78" max="100" value="${state.draftPost}" oninput="setDraft('post',this.value)"/>
+      <div class="preset-row">
+        ${[93,95,96,97,98].map(v => `<button class="preset-chip ${state.draftPost===v?"active-post":""}" onclick="setDraft('post',${v})">${v}%</button>`).join("")}
+      </div>
+    </div>
+
+    <div class="picker-card tnum" style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;">
+      <span style="font-size:13.5px;">本次变化：<strong>${state.draftPre}% → ${state.draftPost}%</strong></span>
+      <span class="delta-pill ${delta<0?"neg":""}">${delta>=0?"提升 +":"变化 "}${delta}%</span>
+    </div>
+
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      ${["很舒服","轻松些了","状态平稳","略微疲惫","有些气短"].map(tag =>
+        `<button class="preset-chip ${state.draftFeeling===tag?"active-post":""}" style="padding:8px 12px;" onclick="state.draftFeeling='${tag}';renderModal()">${tag}</button>`
+      ).join("")}
+    </div>` : ""}
+
+    <button class="btn-primary" style="width:100%;height:52px;" onclick="saveDraft()">
+      ${m==="pre" ? "先保存吸氧前，开始安心吸氧" : "保存今天这份记录"}
+    </button>
+  `;
+}
+
+function adjDraft(k, d) {
+  if (k === "pre") state.draftPre = Math.max(75, Math.min(100, state.draftPre + d));
+  else state.draftPost = Math.max(75, Math.min(100, state.draftPost + d));
+  renderModal();
+}
+function setDraft(k, v) {
+  if (k === "pre") state.draftPre = Number(v);
+  else state.draftPost = Number(v);
+  renderModal();
+}
+
+function saveDraft() {
+  const now = new Date();
+  const time = `${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}`;
+  if (state.modalMode === "complete") {
+    const p = state.records.find(r => r.post == null);
+    if (p) {
+      p.post = state.draftPost;
+      p.feeling = state.draftFeeling;
+      p.duration = state.draftDur;
+    }
+    showToast("吸氧后血氧已补记完成");
+  } else if (state.modalMode === "pre") {
+    state.records.unshift({
+      id: Date.now(),
+      dateKey: "2026-12-11",
+      time,
+      pre: state.draftPre,
+      post: null,
+      feeling: "状态平稳",
+      duration: 30,
+      note: ""
+    });
+    showToast("吸氧前已记好，请安心吸氧");
+  } else {
+    state.records.unshift({
+      id: Date.now(),
+      dateKey: "2026-12-11",
+      time,
+      pre: state.draftPre,
+      post: state.draftPost,
+      feeling: state.draftFeeling,
+      duration: state.draftDur,
+      note: "愿每一次深呼吸都轻盈温暖"
+    });
+    showToast("已保存今天这份温暖的记录");
+  }
+  state.selectedCurveIdx = null;
+  state.selectedGroupIdx = null;
+  persist();
+  closeModal();
+  render();
+}
+
+// --- Controls ---
+function setDevice(dev) {
+  state.device = dev;
+  const shell = document.getElementById("deviceShell");
+  shell.className = "device-shell " + dev;
+  document.getElementById("btn-slab").classList.toggle("active", dev === "slab");
+  document.getElementById("btn-cover").classList.toggle("active", dev === "fold-cover");
+  document.getElementById("btn-unfolded").classList.toggle("active", dev === "fold-unfolded");
+  document.getElementById("deviceBadge").textContent =
+    dev === "slab" ? "直板机模式" : dev === "fold-cover" ? "Z Fold8 外屏" : "Z Fold8 展开双栏";
+  render();
+}
+
+function setTab(tab) { state.tab = tab; render(); }
+function setCurveRange(r) { state.curveRange = r; state.selectedCurveIdx = null; render(); }
+function stepCurve(i) { state.selectedCurveIdx = i; render(); }
+function setComparisonMode(m) { state.comparisonMode = m; render(); }
+function selectGroup(i) { state.selectedGroupIdx = i; state.selectedSlotIdx = 4; render(); }
+function selectSlot(i) { state.selectedSlotIdx = i; render(); }
+
+function toggleTheme() {
+  state.theme = state.theme === "light" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", state.theme);
+  document.getElementById("themeLabel").textContent = state.theme === "dark" ? "晨光暖纸" : "晚安暖灯";
+}
+
+function copyDoctorSummary() {
+  const daily = buildDailySummaries(state.records);
+  const groups = buildFiveDayGroups(daily);
+  const lines = ["【暖氧手记 · 5天一组血氧摘要】"];
+  groups.slice().reverse().forEach(g => {
+    lines.push(`${g.title}：吸氧前均值 ${g.avgPre?.toFixed(1)}% → 吸氧后均值 ${g.avgPost?.toFixed(1)}%（回升 +${g.avgDelta?.toFixed(1)}%）`);
+  });
+  const text = lines.join("\n");
+  if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+  showToast("已生成并复制 5 天一组复诊摘要");
+}
+
+function showToast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => t.classList.remove("show"), 2400);
+}
+
+render();
+</script>
+</body>
+</html>
