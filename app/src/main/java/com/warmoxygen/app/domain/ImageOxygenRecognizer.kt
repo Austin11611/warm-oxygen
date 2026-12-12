@@ -3,11 +3,7 @@ package com.warmoxygen.app.domain
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
-import android.graphics.Paint
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
@@ -32,10 +28,14 @@ data class ImageRecognitionOutcome(
 )
 
 /**
- * 100% On-device (offline) image recognizer for:
- * - Photos of pulse oximeters / bedside monitors sent via WeChat
- * - Screenshots of family WeChat conversations
- * Includes EXIF capture-time fallback & high-contrast retry for glowing LED oximeter digits.
+ * 100% On-device (offline) image recognizer upgraded for:
+ * - Mixed WeChat screenshots containing BOTH chat text bubbles AND embedded oximeter photos
+ * - Direct photos of glowing red/blue/yellow LED/OLED pulse oximeters
+ *
+ * Uses two-pass spatial fusion:
+ *   Pass 1: High-res standard ML Kit Chinese+Latin OCR (captures crisp chat text, timestamps, and bright displays)
+ *   Pass 2: Max-RGB luminance-projected high-contrast OCR (rescues glowing red/blue LED oximeter digits
+ *           that fade in standard grayscale) and merges any missed numeric lines by 2D bounding box!
  */
 object ImageOxygenRecognizer {
 
@@ -58,7 +58,7 @@ object ImageOxygenRecognizer {
             fallbackDate = photoDate,
             fallbackTime = photoTime,
             photoTimestampUsed = hasPhotoTs,
-            sourceHint = "图片识别"
+            sourceHint = "截图智能识别"
         )
     }
 
@@ -71,38 +71,33 @@ object ImageOxygenRecognizer {
     ): ImageRecognitionOutcome = withContext(Dispatchers.IO) {
         val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
         try {
-            // Pass 1: Standard image recognition
-            val firstText = recognizer.process(InputImage.fromBitmap(bitmap, 0)).await()
-            val orderedFirst = extractOrderedLines(firstText)
-            val firstParsed = SmartOxygenParser.parse(
-                rawInput = orderedFirst,
-                fallbackDate = fallbackDate,
-                fallbackTime = fallbackTime,
-                sourceHint = sourceHint
-            )
-            if (firstParsed.drafts.isNotEmpty()) {
-                return@withContext ImageRecognitionOutcome(
-                    parseResult = firstParsed,
-                    previewBitmap = createThumbnail(bitmap),
-                    photoTimestampUsed = photoTimestampUsed
-                )
-            }
+            val w = bitmap.width.coerceAtLeast(1).toFloat()
+            val h = bitmap.height.coerceAtLeast(1).toFloat()
+            val isTallScreenshot = (h / w) >= 1.55f
 
-            // Pass 2: High-contrast boost for glowing LED/OLED oximeter digits
-            val boosted = boostContrastForLedDigits(bitmap)
-            val secondText = recognizer.process(InputImage.fromBitmap(boosted, 0)).await()
-            val orderedSecond = extractOrderedLines(secondText)
-            val combinedText = if (orderedSecond.isNotBlank()) orderedSecond else orderedFirst
-            val secondParsed = SmartOxygenParser.parse(
-                rawInput = combinedText,
+            // Pass 1: Standard full-resolution OCR with exact 2D coordinates
+            val firstVision = recognizer.process(InputImage.fromBitmap(bitmap, 0)).await()
+            val pass1Lines = extractNormalizedLines(firstVision, w, h)
+
+            // Pass 2: Max-RGB LED digit enhancement pass (turns dim red/cyan/yellow oximeter LEDs into crisp white)
+            val ledEnhanced = createMaxRgbLedEnhancedBitmap(bitmap)
+            val secondVision = recognizer.process(InputImage.fromBitmap(ledEnhanced, 0)).await()
+            val pass2Lines = extractNormalizedLines(secondVision, ledEnhanced.width.toFloat(), ledEnhanced.height.toFloat())
+            if (ledEnhanced !== bitmap) ledEnhanced.recycle()
+
+            // Fuse Pass 1 (all crisp text) + any newly discovered numeric/oximeter lines from Pass 2
+            val mergedLines = mergeSpatialOcrPasses(pass1Lines, pass2Lines)
+
+            val parsed = SmartOxygenParser.parseOcrLayout(
+                lines = mergedLines,
+                isTallScreenshot = isTallScreenshot,
                 fallbackDate = fallbackDate,
                 fallbackTime = fallbackTime,
-                sourceHint = sourceHint
+                sourceHint = if (isTallScreenshot) "聊天截图识别" else sourceHint
             )
-            if (boosted !== bitmap) boosted.recycle()
 
             ImageRecognitionOutcome(
-                parseResult = secondParsed,
+                parseResult = parsed,
                 previewBitmap = createThumbnail(bitmap),
                 photoTimestampUsed = photoTimestampUsed
             )
@@ -111,20 +106,102 @@ object ImageOxygenRecognizer {
         }
     }
 
-    private fun extractOrderedLines(visionText: Text): String {
-        val lines = visionText.textBlocks
-            .flatMap { it.lines }
-            .sortedWith(
-                compareBy<Text.Line>(
-                    { (it.boundingBox?.top ?: 0) / 28 }, // group roughly same horizontal row
-                    { it.boundingBox?.left ?: 0 }
-                )
-            )
-        return if (lines.isNotEmpty()) {
-            lines.joinToString("\n") { it.text.trim() }
-        } else {
-            visionText.text
+    private fun extractNormalizedLines(visionText: Text, imgW: Float, imgH: Float): List<OcrLineItem> {
+        val result = mutableListOf<OcrLineItem>()
+        for (block in visionText.textBlocks) {
+            for (line in block.lines) {
+                val txt = line.text.trim()
+                if (txt.isBlank()) continue
+                val box = line.boundingBox
+                if (box != null) {
+                    result.add(
+                        OcrLineItem(
+                            text = txt,
+                            left = (box.left / imgW).coerceIn(0f, 1f),
+                            top = (box.top / imgH).coerceIn(0f, 1f),
+                            right = (box.right / imgW).coerceIn(0f, 1f),
+                            bottom = (box.bottom / imgH).coerceIn(0f, 1f)
+                        )
+                    )
+                }
+            }
         }
+        return result.sortedWith(compareBy<OcrLineItem>({ it.top }, { it.left }))
+    }
+
+    /**
+     * Merges Pass 1 lines with Pass 2 LED-boosted lines.
+     * Pass 2 lines are added ONLY when they contain numeric/oximeter readouts and don't heavily overlap Pass 1 boxes,
+     * so clean Chinese chat text from Pass 1 is never corrupted while faint embedded oximeter numbers are rescued!
+     */
+    private fun mergeSpatialOcrPasses(
+        pass1: List<OcrLineItem>,
+        pass2: List<OcrLineItem>
+    ): List<OcrLineItem> {
+        val merged = pass1.toMutableList()
+        val numericOrOximeter = Regex("(?i)(\\d{2,3}|sp\\s*[o0]\\s*[2₂]|\\bpr\\b|bpm)")
+
+        for (candidate in pass2) {
+            if (!numericOrOximeter.containsMatchIn(candidate.text)) continue
+            val overlapsExisting = merged.any { existing ->
+                iouOrOverlap(existing, candidate) > 0.35f
+            }
+            if (!overlapsExisting) {
+                merged.add(candidate)
+            }
+        }
+        return merged.sortedWith(compareBy<OcrLineItem>({ it.top }, { it.left }))
+    }
+
+    private fun iouOrOverlap(a: OcrLineItem, b: OcrLineItem): Float {
+        val xOverlap = (minOf(a.right, b.right) - maxOf(a.left, b.left)).coerceAtLeast(0f)
+        val yOverlap = (minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)).coerceAtLeast(0f)
+        val inter = xOverlap * yOverlap
+        if (inter <= 0f) return 0f
+        val minArea = minOf(a.width * a.height, b.width * b.height).coerceAtLeast(1e-6f)
+        return inter / minArea
+    }
+
+    /**
+     * Projects each pixel to max(R, G, B) with strong contrast curve:
+     * Red LED digits (230, 30, 30) on black OLED look dark in normal grayscale (~70),
+     * but max(R, G, B) = 230 makes glowing red, blue, green, yellow, and cyan oximeter digits razor-sharp white!
+     */
+    private fun createMaxRgbLedEnhancedBitmap(src: Bitmap): Bitmap {
+        // Cap enhanced pass at 1400px max side so pixel loop runs in <45ms on-device
+        val maxSide = 1400
+        val scale = minOf(maxSide.toFloat() / src.width, maxSide.toFloat() / src.height, 1f)
+        val working = if (scale < 0.99f) {
+            Bitmap.createScaledBitmap(
+                src,
+                (src.width * scale).toInt().coerceAtLeast(1),
+                (src.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            src
+        }
+
+        val w = working.width
+        val h = working.height
+        val pixels = IntArray(w * h)
+        working.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        for (i in pixels.indices) {
+            val c = pixels[i]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            val maxCh = maxOf(r, maxOf(g, b))
+            // High-contrast S-like stretch around mid-tone so glowing LEDs pop brightly
+            val boosted = ((maxCh - 90) * 1.95f + 128f).toInt().coerceIn(0, 255)
+            pixels[i] = (0xFF shl 24) or (boosted shl 16) or (boosted shl 8) or boosted
+        }
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
+        if (working !== src) working.recycle()
+        return out
     }
 
     private fun decodeOrientedBitmap(context: Context, uri: Uri): Bitmap? {
@@ -133,8 +210,9 @@ object ImageOxygenRecognizer {
             BitmapFactory.decodeStream(it, null, boundsOpts)
         }
         val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
+        // Keep higher resolution (up to 2600px) so embedded oximeter thumbnails inside tall WeChat screenshots stay sharp
         var sampleSize = 1
-        while (maxDim / sampleSize > 1600) {
+        while (maxDim / sampleSize > 2600) {
             sampleSize *= 2
         }
 
@@ -167,7 +245,6 @@ object ImageOxygenRecognizer {
     }
 
     private fun extractPhotoDateTime(context: Context, uri: Uri): Triple<LocalDate, LocalTime, Boolean> {
-        // 1. Try EXIF DateTimeOriginal / DateTime
         runCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 val exif = ExifInterface(stream)
@@ -180,7 +257,6 @@ object ImageOxygenRecognizer {
             }
         }
 
-        // 2. Try MediaStore / Document last_modified timestamp (useful for WeChat saved photos)
         runCatching {
             context.contentResolver.query(uri, arrayOf("last_modified", OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { cursor ->
@@ -200,24 +276,6 @@ object ImageOxygenRecognizer {
         }
 
         return Triple(LocalDate.now(), LocalTime.now(), false)
-    }
-
-    private fun boostContrastForLedDigits(src: Bitmap): Bitmap {
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val contrast = 1.65f
-        val translate = (-0.5f * contrast + 0.5f) * 255f
-        val cm = ColorMatrix(
-            floatArrayOf(
-                contrast, 0f, 0f, 0f, translate,
-                0f, contrast, 0f, 0f, translate,
-                0f, 0f, contrast, 0f, translate,
-                0f, 0f, 0f, 1f, 0f
-            )
-        )
-        val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(cm) }
-        canvas.drawBitmap(src, 0f, 0f, paint)
-        return out
     }
 
     private fun createThumbnail(src: Bitmap): Bitmap {

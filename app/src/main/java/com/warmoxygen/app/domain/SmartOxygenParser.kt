@@ -5,6 +5,21 @@ import com.warmoxygen.app.data.MeasurementPhase
 import com.warmoxygen.app.data.MedicationStatus
 import java.time.LocalDate
 import java.time.LocalTime
+import kotlin.math.abs
+
+data class OcrLineItem(
+    val text: String,
+    /** Normalized coordinates in 0f..1f relative to image width/height */
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+) {
+    val centerX: Float get() = (left + right) / 2f
+    val centerY: Float get() = (top + bottom) / 2f
+    val height: Float get() = (bottom - top).coerceAtLeast(0.001f)
+    val width: Float get() = (right - left).coerceAtLeast(0.001f)
+}
 
 data class ParsedOxygenDraft(
     val id: Int,
@@ -18,7 +33,8 @@ data class ParsedOxygenDraft(
     val medicationStatus: MedicationStatus = MedicationStatus.NONE,
     val feeling: FeelingTag = FeelingTag.CALM,
     val note: String = "",
-    val timeDetectedFromText: Boolean = false
+    val timeDetectedFromText: Boolean = false,
+    val matchSummary: String = ""
 ) {
     val formattedTime: String
         get() = "%02d:%02d".format(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
@@ -31,12 +47,214 @@ data class SmartParseResult(
 )
 
 /**
- * Offline, privacy-first parser for:
- * 1) Family WeChat chat messages (single or multiple readings in one message)
- * 2) OCR output from pulse oximeter photos (SpO2 / PR LED screens) & WeChat screenshots
+ * Offline, privacy-first parser engineered for:
+ * 1) Mixed WeChat chat screenshots containing BOTH text bubbles AND embedded oximeter photos
+ * 2) Direct pulse oximeter photos (LED/OLED SpO2 + PR screens)
+ * 3) Pasted or shared WeChat text messages (single or multiple readings)
  */
 object SmartOxygenParser {
 
+    private val spo2StandaloneRegex = Regex("(?<!\\d)([789]\\d|100)(?!\\d)")
+
+    /**
+     * Spatial + contextual parser for OCR output with 2D bounding boxes (ideal for WeChat screenshots
+     * containing both text bubbles and embedded oximeter photo thumbnails).
+     */
+    fun parseOcrLayout(
+        lines: List<OcrLineItem>,
+        isTallScreenshot: Boolean,
+        fallbackDate: LocalDate = LocalDate.now(),
+        fallbackTime: LocalTime = LocalTime.now(),
+        sourceHint: String = "截图智能识别"
+    ): SmartParseResult {
+        if (lines.isEmpty()) {
+            return SmartParseResult("", emptyList(), sourceHint)
+        }
+
+        val normalizedLines = lines
+            .map { it.copy(text = normalizeText(it.text)) }
+            .filter { it.text.isNotBlank() }
+
+        val looksLikeWeChat = isTallScreenshot || detectWeChatScreenshotCues(normalizedLines)
+
+        // 1. Filter out phone status bar (battery %, signal, phone clock) & WeChat header/footer chrome
+        val contentLines = if (looksLikeWeChat) {
+            filterScreenshotChrome(normalizedLines)
+        } else {
+            normalizedLines
+        }
+
+        val rawSummaryText = contentLines.joinToString("\n") { it.text }
+        if (contentLines.isEmpty()) {
+            return SmartParseResult("", emptyList(), sourceHint)
+        }
+
+        // 2. If this is NOT a chat screenshot and looks like a standalone oximeter photo, use dedicated oximeter parser
+        if (!looksLikeWeChat && looksLikeOximeterDisplay(rawSummaryText)) {
+            val oxDraft = parseOximeterCluster(
+                lines = contentLines,
+                date = extractDateOrNull(rawSummaryText, fallbackDate) ?: fallbackDate,
+                time = extractTime(rawSummaryText, fallbackTime).first,
+                timeDetected = extractTime(rawSummaryText, fallbackTime).second
+            )
+            if (oxDraft != null) {
+                return SmartParseResult(rawSummaryText, listOf(oxDraft), "血氧仪识图")
+            }
+        }
+
+        // 3. Group spatially close OCR lines into visual "blocks" (timestamp divider, text bubble, or embedded photo)
+        val sorted = contentLines.sortedWith(compareBy<OcrLineItem>({ it.top }, { it.left }))
+        val blocks = groupIntoVisualBlocks(sorted)
+
+        // 4. Walk top-to-bottom like a human reading a WeChat conversation!
+        var activeDate = fallbackDate
+        var activeTime = fallbackTime
+        var activeTimeDetected = false
+
+        data class PendingContext(
+            val phase: MeasurementPhase?,
+            val med: MedicationStatus,
+            val feeling: FeelingTag,
+            val note: String,
+            val bottomY: Float
+        )
+
+        var pendingContext: PendingContext? = null
+        val drafts = mutableListOf<ParsedOxygenDraft>()
+        val draftBottomYs = mutableListOf<Float>()
+
+        for (block in blocks) {
+            val blockText = block.joinToString("\n") { it.text }.trim()
+            if (blockText.isBlank()) continue
+            val blockTop = block.minOf { it.top }
+            val blockBottom = block.maxOf { it.bottom }
+
+            // A) Centered WeChat timestamp divider (e.g. "昨天 14:20", "10:35", "12月10日 下午3:15")
+            if (looksLikeWeChat && isTimestampDividerBlock(block, blockText)) {
+                val parsedDate = extractDateOrNull(blockText, fallbackDate)
+                if (parsedDate != null) activeDate = parsedDate
+                val (parsedTime, foundTime) = extractTime(blockText, activeTime)
+                if (foundTime) {
+                    activeTime = parsedTime
+                    activeTimeDetected = true
+                }
+                // A new time section resets stale pending context
+                pendingContext = null
+                continue
+            }
+
+            // B) Embedded Oximeter Photo Block inside the chat screenshot!
+            if (isOximeterPhotoBlock(block, blockText)) {
+                val oxDraft = parseOximeterCluster(
+                    lines = block,
+                    date = activeDate,
+                    time = activeTime,
+                    timeDetected = activeTimeDetected
+                )
+                if (oxDraft != null) {
+                    // Merge with forward context from text bubble right above (e.g. "刚吸完氧测的")
+                    val ctx = pendingContext?.takeIf { blockTop - it.bottomY < 0.24f }
+                    val merged = applyContextToDraft(
+                        draft = oxDraft,
+                        phaseOverride = ctx?.phase,
+                        medOverride = ctx?.med ?: MedicationStatus.NONE,
+                        feelingOverride = ctx?.feeling ?: FeelingTag.CALM,
+                        extraNote = ctx?.note.orEmpty(),
+                        sourceTag = if (ctx != null) "聊天文字 + 血氧仪照片" else "聊天内血氧仪照片"
+                    )
+                    drafts.add(merged.copy(id = drafts.size + 1))
+                    draftBottomYs.add(blockBottom)
+                    pendingContext = null
+                    continue
+                }
+            }
+
+            // C) Regular Chat Text Bubble
+            val blockDate = extractDateOrNull(blockText, fallbackDate) ?: activeDate
+            val (blockTime, blockTimeFound) = extractTime(blockText, activeTime)
+            val parsedFromText = parseTextBlockToDrafts(
+                blockText = blockText,
+                baseDate = blockDate,
+                baseTime = if (blockTimeFound) blockTime else activeTime,
+                inheritedTimeDetected = blockTimeFound || activeTimeDetected,
+                fallbackDate = fallbackDate
+            )
+
+            if (parsedFromText.isNotEmpty()) {
+                // Apply any waiting context if this text bubble only had a bare number like "96%"
+                val ctx = pendingContext?.takeIf { blockTop - it.bottomY < 0.18f }
+                parsedFromText.forEach { d ->
+                    val enriched = if (ctx != null && !d.phaseDetectedFromText) {
+                        applyContextToDraft(
+                            draft = d,
+                            phaseOverride = ctx.phase,
+                            medOverride = ctx.med,
+                            feelingOverride = ctx.feeling,
+                            extraNote = ctx.note,
+                            sourceTag = "聊天文字"
+                        )
+                    } else {
+                        d.copy(matchSummary = d.matchSummary.ifBlank { "聊天文字" })
+                    }
+                    drafts.add(enriched.copy(id = drafts.size + 1))
+                    draftBottomYs.add(blockBottom)
+                }
+                pendingContext = null
+            } else {
+                // Text bubble has NO SpO2 number — check if it carries phase / medication / feeling cues
+                val (phase, phaseFound) = extractPhase(blockText)
+                val med = extractMedication(blockText)
+                val feeling = extractFeeling(blockText)
+                val hasUsefulCue = phaseFound || med != MedicationStatus.NONE || feeling != FeelingTag.CALM
+
+                if (hasUsefulCue) {
+                    // Backward linking: if the previous item was an oximeter photo right above without a phase/med, enrich it!
+                    val lastIdx = drafts.lastIndex
+                    val lastDraft = drafts.getOrNull(lastIdx)
+                    val lastBottom = draftBottomYs.getOrNull(lastIdx) ?: -1f
+                    val canAttachBackward = lastDraft != null &&
+                        (blockTop - lastBottom) < 0.16f &&
+                        (!lastDraft.phaseDetectedFromText ||
+                            (med != MedicationStatus.NONE && lastDraft.medicationStatus == MedicationStatus.NONE))
+
+                    if (canAttachBackward) {
+                        drafts[lastIdx] = applyContextToDraft(
+                            draft = lastDraft,
+                            phaseOverride = if (phaseFound && !lastDraft.phaseDetectedFromText) phase else null,
+                            medOverride = med,
+                            feelingOverride = feeling,
+                            extraNote = blockText.take(40),
+                            sourceTag = "血氧仪照片 + 聊天说明"
+                        )
+                        pendingContext = null
+                    } else {
+                        // Store as forward context for the photo/reading immediately below
+                        pendingContext = PendingContext(
+                            phase = if (phaseFound) phase else null,
+                            med = med,
+                            feeling = feeling,
+                            note = blockText.take(40),
+                            bottomY = blockBottom
+                        )
+                    }
+                }
+            }
+        }
+
+        // Deduplicate near-identical drafts (e.g. if OCR pass overlapped)
+        val deduped = deduplicateDrafts(drafts)
+
+        return SmartParseResult(
+            rawText = rawSummaryText,
+            drafts = deduped,
+            sourceHint = sourceHint
+        )
+    }
+
+    /**
+     * Text-only parser for copied/shared WeChat chat messages (also supports multi-line
+     * contextual messages like "14:20\n刚吸完氧\n97").
+     */
     fun parse(
         rawInput: String,
         fallbackDate: LocalDate = LocalDate.now(),
@@ -48,42 +266,375 @@ object SmartOxygenParser {
             return SmartParseResult(rawInput, emptyList(), sourceHint)
         }
 
-        // Detect oximeter device screen style first (e.g. "%SpO2\n96\nPR bpm\n78" or bare "96\n78")
         if (looksLikeOximeterDisplay(cleaned)) {
-            val oxDraft = parseOximeterDisplay(cleaned, fallbackDate, fallbackTime)
+            val fakeLines = cleaned.lines().mapIndexed { i, t ->
+                OcrLineItem(t, 0.2f, i * 0.1f, 0.8f, (i + 1) * 0.1f)
+            }
+            val oxDraft = parseOximeterCluster(
+                lines = fakeLines,
+                date = extractDateOrNull(cleaned, fallbackDate) ?: fallbackDate,
+                time = extractTime(cleaned, fallbackTime).first,
+                timeDetected = extractTime(cleaned, fallbackTime).second
+            )
             if (oxDraft != null) {
-                return SmartParseResult(rawInput, listOf(oxDraft), sourceHint)
+                return SmartParseResult(rawInput.trim(), listOf(oxDraft), sourceHint)
             }
         }
 
-        // Global cues that may apply across multiple readings in one chat message
         val globalDate = extractDateOrNull(cleaned, fallbackDate) ?: fallbackDate
         val globalMed = extractMedication(cleaned)
         val globalFeeling = extractFeeling(cleaned)
 
-        // Split into reading segments if the message reports multiple measurements
-        val segments = splitIntoReadingSegments(cleaned)
+        val rawLines = cleaned.split("\n").map { it.trim() }.filter { it.isNotBlank() }
+        val drafts = mutableListOf<ParsedOxygenDraft>()
+        var activeDate = globalDate
+        var activeTime = fallbackTime
+        var activeTimeDetected = false
+        var pendingPhase: MeasurementPhase? = null
+        var pendingMed = MedicationStatus.NONE
+        var pendingFeeling = FeelingTag.CALM
+        var pendingNote = ""
+
+        for (line in rawLines) {
+            if (isStandaloneTimestampLine(line)) {
+                extractDateOrNull(line, fallbackDate)?.let { activeDate = it }
+                val (t, found) = extractTime(line, activeTime)
+                if (found) {
+                    activeTime = t
+                    activeTimeDetected = true
+                }
+                continue
+            }
+
+            val lineDrafts = parseTextBlockToDrafts(
+                blockText = line,
+                baseDate = extractDateOrNull(line, fallbackDate) ?: activeDate,
+                baseTime = activeTime,
+                inheritedTimeDetected = activeTimeDetected,
+                fallbackDate = fallbackDate,
+                globalMed = if (pendingMed != MedicationStatus.NONE) pendingMed else globalMed,
+                globalFeeling = if (pendingFeeling != FeelingTag.CALM) pendingFeeling else globalFeeling
+            )
+
+            if (lineDrafts.isNotEmpty()) {
+                lineDrafts.forEach { d ->
+                    val merged = if (pendingPhase != null && !d.phaseDetectedFromText) {
+                        applyContextToDraft(d, pendingPhase, pendingMed, pendingFeeling, pendingNote, sourceHint)
+                    } else {
+                        d.copy(matchSummary = d.matchSummary.ifBlank { sourceHint })
+                    }
+                    drafts.add(merged.copy(id = drafts.size + 1))
+                }
+                pendingPhase = null
+                pendingMed = MedicationStatus.NONE
+                pendingFeeling = FeelingTag.CALM
+                pendingNote = ""
+            } else {
+                val (p, pFound) = extractPhase(line)
+                val m = extractMedication(line)
+                val f = extractFeeling(line)
+                if (pFound || m != MedicationStatus.NONE || f != FeelingTag.CALM) {
+                    if (drafts.isNotEmpty() && !drafts.last().phaseDetectedFromText && pFound) {
+                        drafts[drafts.lastIndex] = applyContextToDraft(
+                            drafts.last(), p, m, f, line.take(40), sourceHint
+                        )
+                    } else {
+                        if (pFound) pendingPhase = p
+                        if (m != MedicationStatus.NONE) pendingMed = m
+                        if (f != FeelingTag.CALM) pendingFeeling = f
+                        pendingNote = line.take(40)
+                    }
+                }
+            }
+        }
+
+        return SmartParseResult(
+            rawText = rawInput.trim(),
+            drafts = deduplicateDrafts(drafts),
+            sourceHint = sourceHint
+        )
+    }
+
+    // --- Screenshot Filtering & Spatial Clustering ---
+
+    private fun detectWeChatScreenshotCues(lines: List<OcrLineItem>): Boolean {
+        val hasBottomInput = lines.any { it.top > 0.88f && Regex("(按住\\s*说话|发送|输入)").containsMatchIn(it.text) }
+        val hasStatusBar = lines.any { it.top < 0.06f && Regex("(?i)(5G|4G|Wi-?Fi|HD|VoLTE|\\d{1,3}%)").containsMatchIn(it.text) }
+        val hasCenteredTimestamp = lines.any {
+            it.top in 0.08f..0.88f && it.centerX in 0.32f..0.68f && isStandaloneTimestampLine(it.text)
+        }
+        return hasBottomInput || hasStatusBar || hasCenteredTimestamp
+    }
+
+    private fun filterScreenshotChrome(lines: List<OcrLineItem>): List<OcrLineItem> {
+        return lines.filter { item ->
+            val t = item.text
+            // 1. Always drop top phone status bar (clock, 5G, battery percentage!)
+            if (item.bottom < 0.065f) return@filter false
+
+            // 2. Drop top WeChat chat title bar (e.g. "< 家人群 (4)", "妈妈", "...") unless it explicitly mentions blood oxygen
+            if (item.top < 0.115f && !Regex("(?i)(血氧|吸氧|spo2|sp02)").containsMatchIn(t)) {
+                return@filter false
+            }
+
+            // 3. Drop bottom WeChat input bar & Android gesture bar
+            if (item.top > 0.895f) return@filter false
+
+            // 4. Drop pure network / UI chrome tokens
+            if (Regex("^(?i)(5G|4G|3G|HD|VoLTE|Wi-?Fi|按住\\s*说话|发送|返回|更多|语音|视频通话|\\.\\.\\.|…)$").matches(t)) {
+                return@filter false
+            }
+            if (Regex("^(撤回了一条消息|以上是打招呼的内容|以下为新消息)$").containsMatchIn(t)) {
+                return@filter false
+            }
+
+            true
+        }
+    }
+
+    private fun groupIntoVisualBlocks(sorted: List<OcrLineItem>): List<List<OcrLineItem>> {
+        if (sorted.isEmpty()) return emptyList()
+        val blocks = mutableListOf<MutableList<OcrLineItem>>()
+
+        for (line in sorted) {
+            val isTs = isStandaloneTimestampLine(line.text) && line.centerX in 0.30f..0.70f
+            if (isTs) {
+                blocks.add(mutableListOf(line))
+                continue
+            }
+
+            val prevBlock = blocks.lastOrNull()
+            if (prevBlock == null) {
+                blocks.add(mutableListOf(line))
+                continue
+            }
+
+            val prevText = prevBlock.joinToString(" ") { it.text }
+            val prevIsTs = prevBlock.size == 1 && isStandaloneTimestampLine(prevText) && prevBlock[0].centerX in 0.30f..0.70f
+            if (prevIsTs) {
+                blocks.add(mutableListOf(line))
+                continue
+            }
+
+            val prevBottom = prevBlock.maxOf { it.bottom }
+            val prevLeft = prevBlock.minOf { it.left }
+            val prevRight = prevBlock.maxOf { it.right }
+            val avgH = prevBlock.map { it.height }.average().toFloat().coerceAtLeast(0.015f)
+            val verticalGap = line.top - prevBottom
+
+            // Keep embedded oximeter photo tokens strictly separate from Chinese chat text bubbles
+            // so the bidirectional context linker can associate them without breaking SpO2/PR pairing!
+            val lineIsOximeter = isOximeterToken(line.text)
+            val prevIsOximeter = prevBlock.all { isOximeterToken(it.text) }
+            if (lineIsOximeter != prevIsOximeter) {
+                blocks.add(mutableListOf(line))
+                continue
+            }
+
+            // Same message bubble or same embedded oximeter photo thumbnail if vertically close & horizontally overlapping
+            val horizontalOverlap = minOf(prevRight, line.right) - maxOf(prevLeft, line.left) > -0.25f
+            val maxAllowedGap = if (lineIsOximeter) maxOf(avgH * 3.2f, 0.085f) else maxOf(avgH * 1.35f, 0.028f)
+
+            if (verticalGap <= maxAllowedGap && horizontalOverlap) {
+                prevBlock.add(line)
+            } else {
+                blocks.add(mutableListOf(line))
+            }
+        }
+        return blocks
+    }
+
+    private fun isTimestampDividerBlock(block: List<OcrLineItem>, text: String): Boolean {
+        if (block.size > 2) return false
+        val avgCenterX = block.map { it.centerX }.average().toFloat()
+        return avgCenterX in 0.28f..0.72f && isStandaloneTimestampLine(text)
+    }
+
+    private fun isStandaloneTimestampLine(text: String): Boolean {
+        val t = text.trim()
+        if (t.length > 22) return false
+        if (Regex("(血氧|吸氧|吃药|服药|心率|脉搏|SpO2)", RegexOption.IGNORE_CASE).containsMatchIn(t)) return false
+        return Regex(
+            "^((今天|昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|\\d{1,2}月\\d{1,2}[日号]?)\\s*)?((凌晨|早上|上午|中午|下午|晚上|晚间)?\\s*\\d{1,2}:\\d{2})$"
+        ).matches(t)
+    }
+
+    private fun isOximeterToken(text: String): Boolean {
+        val t = text.trim()
+        if (Regex("(?i)(sp\\s*[o0]\\s*[2₂]|pr\\s*bpm|\\bpr\\b|\\bpi\\b|%\\s*o2|bpm|oximeter|yuwell|鱼跃|康泰|欧姆龙)").containsMatchIn(t)) {
+            return true
+        }
+        // Short numeric readout typical of an oximeter LED display (e.g. "96", "78", "97%", "2.4")
+        return Regex("^\\d{1,3}(\\.\\d)?\\s*%?$").matches(t)
+    }
+
+    private fun isOximeterPhotoBlock(block: List<OcrLineItem>, blockText: String): Boolean {
+        val chineseChars = blockText.count { it.code in 0x4E00..0x9FFF }
+        val hasDeviceKeyword = Regex("(?i)(sp\\s*[o0]\\s*[2₂]|pr\\s*bpm|\\bpr\\b|\\bpi\\b|%\\s*o2|bpm|yuwell|鱼跃|康泰)").containsMatchIn(blockText)
+        if (hasDeviceKeyword && chineseChars < 8) return true
+
+        // Pure numeric cluster (e.g. "96" and "78" stacked inside an embedded photo)
+        val tokenRatio = block.count { isOximeterToken(it.text) }.toFloat() / block.size.coerceAtLeast(1)
+        if (chineseChars == 0 && tokenRatio >= 0.65f) {
+            val nums = Regex("(?<!\\d)\\d{2,3}(?!\\d)").findAll(blockText).toList()
+            if (nums.isNotEmpty() && nums.size <= 5) return true
+        }
+        return false
+    }
+
+    /**
+     * Parses a pulse oximeter display (either full-photo or embedded inside a WeChat screenshot).
+     * Uses label proximity + numeric range + physical digit height (SpO2 digits are usually larger than PR!).
+     */
+    private fun parseOximeterCluster(
+        lines: List<OcrLineItem>,
+        date: LocalDate,
+        time: LocalTime,
+        timeDetected: Boolean
+    ): ParsedOxygenDraft? {
+        val fullText = lines.joinToString("\n") { it.text }
+        val (phase, phaseFound) = extractPhase(fullText)
+
+        // 1. Same-line explicit label+value matches ONLY (do NOT cross newlines so 2-column oximeters never cross-match PR with SpO2!)
+        var spo2: Int? = null
+        var detectedPulse: Int? = null
+        for (line in lines) {
+            if (spo2 == null) {
+                Regex("(?i)(?:sp\\s*[o0]\\s*[2₂]|%\\s*o2|血氧|氧饱)[ \\t:=%/]*([789]\\d|100)(?!\\d)")
+                    .find(line.text)?.groupValues?.get(1)?.toIntOrNull()?.let { spo2 = it }
+            }
+            if (spo2 == null) {
+                Regex("(?i)(?<![\\d.])([789]\\d|100)\\s*%")
+                    .find(line.text)?.groupValues?.get(1)?.toIntOrNull()?.let { spo2 = it }
+            }
+            if (detectedPulse == null) {
+                Regex("(?i)(?:pr\\s*bpm|\\bpr\\b|\\bhr\\b|心率|脉搏)[ \\t:=]*(\\d{2,3})(?!\\d)")
+                    .find(line.text)?.groupValues?.get(1)?.toIntOrNull()
+                    ?.takeIf { it in 35..180 }
+                    ?.let { detectedPulse = it }
+            }
+            if (detectedPulse == null) {
+                Regex("(?<!\\d)(\\d{2,3})[ \\t]*(?:bpm|次/分)", RegexOption.IGNORE_CASE)
+                    .find(line.text)?.groupValues?.get(1)?.toIntOrNull()
+                    ?.takeIf { it in 35..180 }
+                    ?.let { detectedPulse = it }
+            }
+        }
+
+        // 2. 2D Spatial label association for multi-line & two-column oximeters (e.g. %SpO2 | PR bpm above 97 | 78)
+        val spo2LabelLine = lines.firstOrNull { Regex("(?i)(sp\\s*[o0]\\s*[2₂]|%\\s*o2)").containsMatchIn(it.text) }
+        val prLabelLine = lines.firstOrNull { Regex("(?i)(\\bpr\\b|pr\\s*bpm|bpm)").containsMatchIn(it.text) }
+
+        data class NumToken(val value: Int, val line: OcrLineItem)
+        val strippedNumericTokens = lines.flatMap { line ->
+            val cleanLine = stripTimeAndDateTokens(line.text)
+                .replace(Regex("\\d+\\.\\d+"), " ")
+            Regex("(?<!\\d)(\\d{2,3})(?!\\d)").findAll(cleanLine).mapNotNull { m ->
+                val v = m.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+                if (v in 35..180) NumToken(v, line) else null
+            }.toList()
+        }
+
+        // Prefer tokens physically aligned with each label (weighted 2D distance emphasizing column alignment)
+        if (spo2 == null && spo2LabelLine != null) {
+            spo2 = strippedNumericTokens
+                .filter { it.value in 70..100 && it.value != detectedPulse }
+                .minByOrNull { labelToValueDist(spo2LabelLine, it.line) }
+                ?.value
+        }
+
+        if (detectedPulse == null && prLabelLine != null) {
+            detectedPulse = strippedNumericTokens
+                .filter { it.value != spo2 }
+                .minByOrNull { labelToValueDist(prLabelLine, it.line) }
+                ?.value
+        }
+
+        // 3. Smart unlabeled heuristic (bare "96" + "78" LED photo):
+        //    Combines SpO2 physiological range (85..100) + larger physical font height on oximeter displays!
+        if (spo2 == null) {
+            val candidates = strippedNumericTokens.filter { it.value != detectedPulse }
+            val spo2Range = candidates.filter { it.value in 75..100 }
+            if (spo2Range.size == 1) {
+                spo2 = spo2Range.first().value
+                if (detectedPulse == null) {
+                    detectedPulse = candidates.firstOrNull { it.value != spo2 && it.value in 40..170 }?.value
+                }
+            } else if (spo2Range.size >= 2) {
+                val maxH = spo2Range.maxOf { it.line.height }.coerceAtLeast(0.001f)
+                val ranked = spo2Range.sortedByDescending { tok ->
+                    val rangeBonus = if (tok.value in 85..100) 2.0f else 0.5f
+                    val valueScore = (tok.value - 70) / 30f
+                    val sizeScore = (tok.line.height / maxH) * 1.1f
+                    rangeBonus + valueScore + sizeScore
+                }
+                spo2 = ranked.first().value
+                if (detectedPulse == null) {
+                    detectedPulse = ranked.getOrNull(1)?.value
+                }
+            }
+        }
+
+        if (spo2 == null) return null
+
+        val note = detectedPulse?.let { "血氧仪识图 · 心率 ${it}次/分" } ?: "血氧仪识图录入"
+        return ParsedOxygenDraft(
+            id = 1,
+            date = date,
+            hour = time.hour,
+            minute = time.minute,
+            phase = phase,
+            phaseDetectedFromText = phaseFound,
+            spo2 = spo2,
+            pulseBpm = detectedPulse,
+            medicationStatus = extractMedication(fullText),
+            feeling = extractFeeling(fullText),
+            note = note,
+            timeDetectedFromText = timeDetected,
+            matchSummary = "血氧仪照片识别"
+        )
+    }
+
+    private fun labelToValueDist(label: OcrLineItem, value: OcrLineItem): Float {
+        val dx = label.centerX - value.centerX
+        val dy = value.centerY - label.centerY
+        // Slightly prefer values directly below/right of their header label, with stronger horizontal column penalty
+        val abovePenalty = if (dy < -0.02f) 0.04f else 0f
+        return (dx * dx * 2.5f) + (dy * dy) + abovePenalty
+    }
+
+    private fun parseTextBlockToDrafts(
+        blockText: String,
+        baseDate: LocalDate,
+        baseTime: LocalTime,
+        inheritedTimeDetected: Boolean,
+        fallbackDate: LocalDate,
+        globalMed: MedicationStatus = MedicationStatus.NONE,
+        globalFeeling: FeelingTag = FeelingTag.CALM
+    ): List<ParsedOxygenDraft> {
+        val blockMed = extractMedication(blockText).let { if (it != MedicationStatus.NONE) it else globalMed }
+        val blockFeeling = extractFeeling(blockText).let { if (it != FeelingTag.CALM) it else globalFeeling }
+        val segments = splitIntoReadingSegments(blockText)
         val drafts = mutableListOf<ParsedOxygenDraft>()
 
-        segments.forEachIndexed { idx, seg ->
-            val segDate = extractDateOrNull(seg, fallbackDate) ?: globalDate
-            val (time, timeFound) = extractTime(seg, fallbackTime)
+        for (seg in segments) {
+            val segDate = extractDateOrNull(seg, fallbackDate) ?: baseDate
+            val (time, timeFound) = extractTime(seg, baseTime)
             val (phase, phaseFound) = extractPhase(seg)
             val pulse = extractPulse(seg)
             val spo2 = extractSpo2FromChatSegment(seg, pulse)
             if (spo2 != null) {
-                val segMed = extractMedication(seg).let { if (it != MedicationStatus.NONE) it else globalMed }
-                val segFeeling = extractFeeling(seg).let { if (it != FeelingTag.CALM) it else globalFeeling }
+                val segMed = extractMedication(seg).let { if (it != MedicationStatus.NONE) it else blockMed }
+                val segFeeling = extractFeeling(seg).let { if (it != FeelingTag.CALM) it else blockFeeling }
                 val noteParts = mutableListOf<String>()
                 if (pulse != null) noteParts.add("心率 ${pulse}次/分")
                 val conciseSeg = seg.trim().take(48)
                 if (conciseSeg.isNotBlank() && conciseSeg.any { it.code >= 0x4E00 }) {
                     noteParts.add(conciseSeg)
                 }
-
                 drafts.add(
                     ParsedOxygenDraft(
-                        id = idx + 1,
+                        id = drafts.size + 1,
                         date = segDate,
                         hour = time.hour,
                         minute = time.minute,
@@ -94,26 +645,63 @@ object SmartOxygenParser {
                         medicationStatus = segMed,
                         feeling = segFeeling,
                         note = noteParts.joinToString(" · "),
-                        timeDetectedFromText = timeFound
+                        timeDetectedFromText = timeFound || inheritedTimeDetected,
+                        matchSummary = "聊天文字识别"
                     )
                 )
             }
         }
+        return drafts
+    }
 
-        // Fallback: if segmenting missed an oximeter-like block embedded in a screenshot
-        if (drafts.isEmpty()) {
-            val oxDraft = parseOximeterDisplay(cleaned, globalDate, fallbackTime)
-            if (oxDraft != null) {
-                drafts.add(oxDraft)
-            }
-        }
+    private fun applyContextToDraft(
+        draft: ParsedOxygenDraft,
+        phaseOverride: MeasurementPhase?,
+        medOverride: MedicationStatus,
+        feelingOverride: FeelingTag,
+        extraNote: String,
+        sourceTag: String
+    ): ParsedOxygenDraft {
+        val newPhase = phaseOverride ?: draft.phase
+        val newPhaseDetected = draft.phaseDetectedFromText || (phaseOverride != null)
+        val newMed = if (draft.medicationStatus != MedicationStatus.NONE) draft.medicationStatus else medOverride
+        val newFeeling = if (draft.feeling != FeelingTag.CALM) draft.feeling else feelingOverride
+        val combinedNote = listOf(extraNote.trim(), draft.note.trim())
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" · ")
+            .take(64)
 
-        return SmartParseResult(
-            rawText = rawInput.trim(),
-            drafts = drafts,
-            sourceHint = sourceHint
+        return draft.copy(
+            phase = newPhase,
+            phaseDetectedFromText = newPhaseDetected,
+            medicationStatus = newMed,
+            feeling = newFeeling,
+            note = combinedNote,
+            matchSummary = sourceTag
         )
     }
+
+    private fun deduplicateDrafts(drafts: List<ParsedOxygenDraft>): List<ParsedOxygenDraft> {
+        val result = mutableListOf<ParsedOxygenDraft>()
+        for (d in drafts) {
+            val isDup = result.any {
+                it.date == d.date && it.hour == d.hour && it.minute == d.minute && it.spo2 == d.spo2 && it.phase == d.phase
+            }
+            if (!isDup) {
+                result.add(d.copy(id = result.size + 1))
+            }
+        }
+        return result
+    }
+
+    private fun dist(a: OcrLineItem, b: OcrLineItem): Float {
+        val dx = a.centerX - b.centerX
+        val dy = a.centerY - b.centerY
+        return dx * dx + dy * dy
+    }
+
+    // --- Normalization & Token Extraction ---
 
     internal fun normalizeText(input: String): String {
         val sb = StringBuilder(input.length)
@@ -141,88 +729,20 @@ object SmartOxygenParser {
         val chineseCharCount = text.count { it.code in 0x4E00..0x9FFF }
         if (hasDeviceLabel && chineseCharCount < 6) return true
 
-        // Bare oximeter photo where OCR only picks up 1-3 short numbers (e.g. "96\n78")
         if (chineseCharCount == 0) {
-            val numbers = Regex("\\b\\d{2,3}\\b").findAll(text).map { it.value.toInt() }.toList()
+            val numbers = Regex("(?<!\\d)\\d{2,3}(?!\\d)").findAll(text).map { it.value.toInt() }.toList()
             if (numbers.isNotEmpty() && numbers.size <= 4) return true
         }
         return false
     }
 
-    private fun parseOximeterDisplay(
-        text: String,
-        fallbackDate: LocalDate,
-        fallbackTime: LocalTime
-    ): ParsedOxygenDraft? {
-        val (time, timeFound) = extractTime(text, fallbackTime)
-        val (phase, phaseFound) = extractPhase(text)
-        val pulse = extractPulse(text)
-
-        // 1. Explicit SpO2 label followed by value (same line or next line)
-        val spo2Labeled = Regex("(?i)(?:sp\\s*[o0]\\s*[2₂]|o2|血氧|氧饱)[\\s:=%/\\n]*([789]\\d|100)\\b")
-            .find(text)?.groupValues?.get(1)?.toIntOrNull()
-
-        // 2. Value immediately preceding "%SpO2" or "%"
-        val spo2BeforeLabel = Regex("(?i)\\b([789]\\d|100)\\s*%\\s*(?:sp\\s*[o0]\\s*[2₂])?")
-            .find(text)?.groupValues?.get(1)?.toIntOrNull()
-
-        // 3. Heuristic for bare two-number oximeter readout (e.g. "96" and "78")
-        var spo2 = spo2Labeled ?: spo2BeforeLabel
-        var detectedPulse = pulse
-
-        if (spo2 == null) {
-            val stripped = stripTimeAndDateTokens(text)
-            val candidates = Regex("\\b(\\d{2,3})\\b")
-                .findAll(stripped)
-                .mapNotNull { it.groupValues[1].toIntOrNull() }
-                .filter { it != detectedPulse }
-                .toList()
-
-            val spo2Candidates = candidates.filter { it in 75..100 }
-            if (spo2Candidates.size == 1) {
-                spo2 = spo2Candidates.first()
-                if (detectedPulse == null) {
-                    detectedPulse = candidates.firstOrNull { it != spo2 && it in 40..160 }
-                }
-            } else if (spo2Candidates.size >= 2) {
-                // On pulse oximeters, SpO2 is typically the higher 85..100 figure while PR is often 55..95
-                val sorted = spo2Candidates.sortedDescending()
-                spo2 = sorted.first()
-                if (detectedPulse == null) {
-                    detectedPulse = sorted[1]
-                }
-            }
-        }
-
-        if (spo2 == null) return null
-
-        val note = detectedPulse?.let { "血氧仪识图 · 心率参考 ${it}次/分" } ?: "血氧仪识图录入"
-        return ParsedOxygenDraft(
-            id = 1,
-            date = extractDateOrNull(text, fallbackDate) ?: fallbackDate,
-            hour = time.hour,
-            minute = time.minute,
-            phase = phase,
-            phaseDetectedFromText = phaseFound,
-            spo2 = spo2,
-            pulseBpm = detectedPulse,
-            medicationStatus = extractMedication(text),
-            feeling = extractFeeling(text),
-            note = note,
-            timeDetectedFromText = timeFound
-        )
-    }
-
     private fun splitIntoReadingSegments(text: String): List<String> {
-        // First split by newlines or semicolons
         val coarse = text.split(Regex("[\\n;]+")).map { it.trim() }.filter { it.isNotBlank() }
         val result = mutableListOf<String>()
 
-        // Further split a single line on commas/periods ONLY when multiple distinct readings exist
         val readingTrigger = Regex(
             "(吸氧前|吸氧后|吸完氧|未吸氧|静息|(?<!\\d)\\d{1,2}:\\d{2}(?!\\d)|[早上午中下晚凌][上晨午间后晚夜晨]?\\s*[\\d零一二两三四五六七八九十]{1,3}\\s*点)"
         )
-        val spo2NumRegex = Regex("(?<!\\d)([789]\\d|100)(?!\\d)")
         for (line in coarse) {
             val parts = line.split(Regex("[,，。]+")).map { it.trim() }.filter { it.isNotBlank() }
             if (parts.size <= 1) {
@@ -231,22 +751,20 @@ object SmartOxygenParser {
             }
             val merged = mutableListOf<String>()
             for (part in parts) {
-                val hasNumber = spo2NumRegex.containsMatchIn(stripNoiseForSpo2(part))
+                val hasNumber = spo2StandaloneRegex.containsMatchIn(stripNoiseForSpo2(part))
                 val prevHasNumber = merged.lastOrNull()?.let {
-                    spo2NumRegex.containsMatchIn(stripNoiseForSpo2(it))
+                    spo2StandaloneRegex.containsMatchIn(stripNoiseForSpo2(it))
                 } ?: false
 
                 if (merged.isEmpty()) {
                     merged.add(part)
                 } else if (hasNumber && prevHasNumber) {
-                    // Both parts have independent SpO2 numbers -> separate readings!
                     merged.add(part)
                 } else if (!prevHasNumber && !hasNumber) {
                     merged[merged.lastIndex] = "${merged.last()}，$part"
                 } else if (readingTrigger.containsMatchIn(part) && hasNumber) {
                     merged.add(part)
                 } else {
-                    // Attach medication/feeling commentary to the preceding reading
                     merged[merged.lastIndex] = "${merged.last()}，$part"
                 }
             }
@@ -256,21 +774,17 @@ object SmartOxygenParser {
     }
 
     private fun extractSpo2FromChatSegment(segment: String, knownPulse: Int?): Int? {
-        // 1. Explicit SpO2 / 血氧 keyword
         Regex("(?i)(?:sp\\s*[o0]\\s*[2₂]|血氧饱和度|氧饱和度|血氧|氧饱)\\s*(?:是|为|有|到了|升到|降到|测了|测得|[:=])?\\s*([789]\\d|100)\\s*%?")
             .find(segment)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
 
-        // 2. Explicit percentage in 70..100 (excluding PI like "PI 2.5%")
         Regex("(?<![\\d.])([789]\\d|100)\\s*%")
             .find(segment)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
 
-        // 3. Number right after phase or measurement verb
         Regex("(?:吸氧前|吸氧后|吸完氧|吸完|吸氧完|未吸氧|没吸氧|静息|测了一下|测了|测得|测出|测到|复测)\\s*(?:血氧)?\\s*(?:是|为|有|在|到)?\\s*([789]\\d|100)(?!\\d)")
             .find(segment)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
 
-        // 4. Clean out date, time, pulse, duration, flow rate and check remaining 75..100 integer
         val cleaned = stripNoiseForSpo2(segment)
-        val nums = Regex("(?<!\\d)([789]\\d|100)(?!\\d)")
+        val nums = spo2StandaloneRegex
             .findAll(cleaned)
             .mapNotNull { it.groupValues[1].toIntOrNull() }
             .filter { it in 75..100 && it != knownPulse }
@@ -279,12 +793,12 @@ object SmartOxygenParser {
     }
 
     private fun extractPulse(text: String): Int? {
-        Regex("(?i)(?:pr\\s*bpm|\\bpr\\b|\\bhr\\b|心率|脉搏|心跳)\\s*(?:是|为|[:=])?\\s*(\\d{2,3})\\b")
+        Regex("(?i)(?:pr\\s*bpm|\\bpr\\b|\\bhr\\b|心率|脉搏|心跳)\\s*(?:是|为|[:=])?\\s*(\\d{2,3})(?!\\d)")
             .find(text)?.groupValues?.get(1)?.toIntOrNull()
             ?.takeIf { it in 35..180 }
             ?.let { return it }
 
-        Regex("\\b(\\d{2,3})\\s*(?:bpm|次/分|次每分)\\b", RegexOption.IGNORE_CASE)
+        Regex("(?<!\\d)(\\d{2,3})\\s*(?:bpm|次/分|次每分)", RegexOption.IGNORE_CASE)
             .find(text)?.groupValues?.get(1)?.toIntOrNull()
             ?.takeIf { it in 35..180 }
             ?.let { return it }
@@ -303,7 +817,6 @@ object SmartOxygenParser {
             postMatch != null && preMatch == null -> MeasurementPhase.POST_OXYGEN to true
             preMatch != null && postMatch == null -> MeasurementPhase.PRE_OXYGEN to true
             postMatch != null && preMatch != null -> {
-                // Pick whichever appears closer to the number or first in this segment
                 if (postMatch.range.first < preMatch.range.first) {
                     MeasurementPhase.POST_OXYGEN to true
                 } else {
@@ -319,7 +832,6 @@ object SmartOxygenParser {
         if (text.contains("昨天") || text.contains("昨晚")) return referenceDate.minusDays(1)
         if (text.contains("今天") || text.contains("今早") || text.contains("今晚")) return referenceDate
 
-        // Explicit Chinese month/day: 12月10日 / 12月10号
         Regex("(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*[日号]?")
             .find(text)?.let { m ->
                 val month = m.groupValues[1].toIntOrNull()
@@ -336,7 +848,6 @@ object SmartOxygenParser {
                 }
             }
 
-        // Numeric M/d or M-d
         Regex("(?<!\\d)(1[0-2]|0?[1-9])[/-](3[01]|[12]\\d|0?[1-9])(?!\\d)")
             .find(text)?.let { m ->
                 val month = m.groupValues[1].toIntOrNull()
@@ -359,7 +870,6 @@ object SmartOxygenParser {
     private fun extractTime(text: String, fallbackTime: LocalTime): Pair<LocalTime, Boolean> {
         val period = detectDayPeriod(text)
 
-        // 1. Digital HH:mm (e.g. 08:15, 9:30, 下午2:10)
         Regex("(?<!\\d)([01]?\\d|2[0-3]):([0-5]\\d)(?!\\d)").find(text)?.let { m ->
             var h = m.groupValues[1].toInt()
             val min = m.groupValues[2].toInt()
@@ -367,7 +877,6 @@ object SmartOxygenParser {
             return LocalTime.of(h.coerceIn(0, 23), min.coerceIn(0, 59)) to true
         }
 
-        // 2. Chinese clock expressions: "上午9点半", "下午2点05分", "晚上八点十五", "9点一刻", "14点"
         val cnClock = Regex(
             "([\\d零一二两三四五六七八九十]{1,3})\\s*[点时]\\s*(半|一刻|三刻|[\\d零一二三四五六七八九十]{1,3})?\\s*分?"
         ).find(text)
@@ -423,7 +932,6 @@ object SmartOxygenParser {
             val ones = if (parts.size > 1 && parts[1].isNotEmpty()) (digits[parts[1][0]] ?: 0) else 0
             return tens * 10 + ones
         }
-        // E.g. "零五" -> 5
         var value = 0
         for (c in token) {
             val d = digits[c] ?: return null
@@ -463,7 +971,8 @@ object SmartOxygenParser {
     private fun stripNoiseForSpo2(text: String): String {
         return stripTimeAndDateTokens(text)
             .replace(Regex("(?i)(?:pr\\s*bpm|\\bpr\\b|\\bhr\\b|心率|脉搏|心跳)\\s*[:=]?\\s*\\d{2,3}"), " ")
-            .replace(Regex("\\b\\d{2,3}\\s*(?:bpm|次/分|次每分)", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("(?<!\\d)\\d{2,3}\\s*(?:bpm|次/分|次每分)", RegexOption.IGNORE_CASE), " ")
             .replace(Regex("\\d{1,3}\\s*(?:分钟|分|小时|升|L/min|ml|mg|粒|片)", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\d+\\.\\d+"), " ")
     }
 }

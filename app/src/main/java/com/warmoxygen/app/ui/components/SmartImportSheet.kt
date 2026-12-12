@@ -574,6 +574,7 @@ private fun ParsedDraftCard(
                     color = colors.inkPrimary
                 )
                 val timeOrigin = when {
+                    draft.matchSummary.isNotBlank() -> draft.matchSummary
                     draft.timeDetectedFromText -> "识别自消息时间"
                     photoTimestampUsed -> "识别自照片时间"
                     else -> "默认当前时间"
