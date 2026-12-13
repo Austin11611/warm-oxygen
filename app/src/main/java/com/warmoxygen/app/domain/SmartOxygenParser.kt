@@ -57,6 +57,19 @@ object SmartOxygenParser {
     private val spo2StandaloneRegex = Regex("(?<!\\d)([789]\\d|100)(?!\\d)")
 
     /**
+     * Public helper used by ImageOxygenRecognizer when evaluating 4-way rotated OLED screen crops.
+     */
+    fun parseOximeterFromLines(
+        lines: List<OcrLineItem>,
+        date: LocalDate = LocalDate.now(),
+        time: LocalTime = LocalTime.now()
+    ): ParsedOxygenDraft? {
+        val normalized = lines.map { it.copy(text = normalizeText(it.text)) }.filter { it.text.isNotBlank() }
+        if (normalized.isEmpty()) return null
+        return parseOximeterCluster(normalized, date, time, timeDetected = false)
+    }
+
+    /**
      * Spatial + contextual parser for OCR output with 2D bounding boxes (ideal for WeChat screenshots
      * containing both text bubbles and embedded oximeter photo thumbnails).
      */
@@ -152,8 +165,8 @@ object SmartOxygenParser {
                     timeDetected = activeTimeDetected
                 )
                 if (oxDraft != null) {
-                    // Merge with forward context from text bubble right above (e.g. "刚吸完氧测的")
-                    val ctx = pendingContext?.takeIf { blockTop - it.bottomY < 0.24f }
+                    // Merge with forward context from text bubble right above (e.g. "吸氧前" or "吸氧一分钟")
+                    val ctx = pendingContext?.takeIf { blockTop - it.bottomY < 0.34f }
                     val merged = applyContextToDraft(
                         draft = oxDraft,
                         phaseOverride = ctx?.phase,
@@ -380,8 +393,11 @@ object SmartOxygenParser {
             // 3. Drop bottom WeChat input bar & Android gesture bar
             if (item.top > 0.895f) return@filter false
 
-            // 4. Drop pure network / UI chrome tokens
-            if (Regex("^(?i)(5G|4G|3G|HD|VoLTE|Wi-?Fi|按住\\s*说话|发送|返回|更多|语音|视频通话|\\.\\.\\.|…)$").matches(t)) {
+            // 4. Drop left/right avatar columns (e.g. "2026" inside a decorative profile picture)
+            if (item.right < 0.145f || item.left > 0.88f) return@filter false
+
+            // 5. Drop pure network / UI chrome tokens
+            if (Regex("^(?i)(5G|4G|3G|HD|VoLTE|Wi-?Fi|按住\\s*说话|可按住\\s*转文字|发送|返回|更多|语音|视频通话|\\.\\.\\.|…)$").matches(t)) {
                 return@filter false
             }
             if (Regex("^(撤回了一条消息|以上是打招呼的内容|以下为新消息)$").containsMatchIn(t)) {
@@ -807,7 +823,7 @@ object SmartOxygenParser {
     }
 
     private fun extractPhase(text: String): Pair<MeasurementPhase, Boolean> {
-        val postRegex = Regex("(吸氧后|吸完氧|吸完|吸了氧|吸氧完|吸过氧|停氧后|氧后|吸氧结束)")
+        val postRegex = Regex("(吸氧后|吸完氧|吸完|吸了氧|吸氧完|吸过氧|停氧后|氧后|吸氧结束|吸氧[一二两三四五六七八九十半\\d]+[分钟小时秒]|吸氧中|吸着氧)")
         val preRegex = Regex("(吸氧前|未吸氧|没吸氧|没有吸氧|没吸|吸前|氧前|静息|吸氧之前)")
 
         val postMatch = postRegex.find(text)

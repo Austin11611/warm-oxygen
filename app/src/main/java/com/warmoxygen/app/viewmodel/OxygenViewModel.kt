@@ -8,6 +8,7 @@ import com.warmoxygen.app.data.MeasurementPhase
 import com.warmoxygen.app.data.MedicationStatus
 import com.warmoxygen.app.data.OxygenRecord
 import com.warmoxygen.app.data.OxygenRepository
+import com.warmoxygen.app.domain.CurveMetric
 import com.warmoxygen.app.domain.CurveRange
 import com.warmoxygen.app.domain.DailyOxygenSummary
 import com.warmoxygen.app.domain.FiveDayGroup
@@ -34,6 +35,7 @@ data class OxygenUiState(
     val fiveDayGroups: List<FiveDayGroup> = emptyList(),
     val selectedGroupIndex: Int = 0,
     val curveRange: CurveRange = CurveRange.DAYS_15,
+    val curveMetric: CurveMetric = CurveMetric.SPO2,
     val comparisonMode: ComparisonMode = ComparisonMode.WITHIN_GROUP,
     val latestRecord: OxygenRecord? = null,
     val todaySummary: DailyOxygenSummary? = null,
@@ -51,6 +53,7 @@ class OxygenViewModel(
 ) : ViewModel() {
 
     private val curveRange = MutableStateFlow(CurveRange.DAYS_15)
+    private val curveMetric = MutableStateFlow(CurveMetric.SPO2)
     private val selectedGroupIdx = MutableStateFlow<Int?>(null)
     private val comparisonMode = MutableStateFlow(ComparisonMode.WITHIN_GROUP)
     private val darkModeOverride = MutableStateFlow<Boolean?>(null)
@@ -64,10 +67,19 @@ class OxygenViewModel(
     val uiState: StateFlow<OxygenUiState> = combine(
         repository.allRecords,
         curveRange,
+        curveMetric,
         selectedGroupIdx,
         comparisonMode,
         darkModeOverride
-    ) { records, range, chosenGroupIdx, compMode, darkOverride ->
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val records = values[0] as List<OxygenRecord>
+        val range = values[1] as CurveRange
+        val metric = values[2] as CurveMetric
+        val chosenGroupIdx = values[3] as Int?
+        val compMode = values[4] as ComparisonMode
+        val darkOverride = values[5] as Boolean?
+
         val daily = OxygenAnalytics.buildDailySummaries(records)
         val groups = OxygenAnalytics.buildFiveDayGroups(daily)
         val safeGroupIdx = when {
@@ -87,6 +99,7 @@ class OxygenViewModel(
             fiveDayGroups = groups,
             selectedGroupIndex = safeGroupIdx,
             curveRange = range,
+            curveMetric = metric,
             comparisonMode = compMode,
             latestRecord = latest,
             todaySummary = todaySummary,
@@ -102,6 +115,10 @@ class OxygenViewModel(
 
     fun setCurveRange(range: CurveRange) {
         curveRange.value = range
+    }
+
+    fun setCurveMetric(metric: CurveMetric) {
+        curveMetric.value = metric
     }
 
     fun setComparisonMode(mode: ComparisonMode) {
@@ -122,6 +139,7 @@ class OxygenViewModel(
         minute: Int,
         phase: MeasurementPhase,
         spo2: Int,
+        pulseBpm: Int?,
         medicationStatus: MedicationStatus,
         feeling: FeelingTag,
         note: String,
@@ -130,6 +148,7 @@ class OxygenViewModel(
         viewModelScope.launch {
             val safeHour = hour.coerceIn(0, 23)
             val safeMinute = minute.coerceIn(0, 59)
+            val safePulse = pulseBpm?.coerceIn(35, 200)
             val ts = OxygenRecord.computeTimestampMillis(date, safeHour, safeMinute)
 
             if (editingRecord != null) {
@@ -141,6 +160,7 @@ class OxygenViewModel(
                         timestampMillis = ts,
                         phase = phase.name,
                         spo2 = spo2.coerceIn(70, 100),
+                        pulseBpm = safePulse,
                         medicationStatus = medicationStatus.name,
                         feelingTag = feeling.name,
                         note = note.trim(),
@@ -156,6 +176,7 @@ class OxygenViewModel(
                         timestampMillis = ts,
                         phase = phase.name,
                         spo2 = spo2.coerceIn(70, 100),
+                        pulseBpm = safePulse,
                         medicationStatus = medicationStatus.name,
                         feelingTag = feeling.name,
                         note = note.trim(),
@@ -180,6 +201,7 @@ class OxygenViewModel(
                     timestampMillis = OxygenRecord.computeTimestampMillis(d.date, safeH, safeM),
                     phase = d.phase.name,
                     spo2 = d.spo2.coerceIn(70, 100),
+                    pulseBpm = d.pulseBpm?.coerceIn(35, 200),
                     medicationStatus = d.medicationStatus.name,
                     feelingTag = d.feeling.name,
                     note = d.note.trim(),

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Medication
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.Button
@@ -78,6 +79,7 @@ fun QuickRecordModalSheet(
         minute: Int,
         phase: MeasurementPhase,
         spo2: Int,
+        pulseBpm: Int?,
         medicationStatus: MedicationStatus,
         feeling: FeelingTag,
         note: String,
@@ -119,6 +121,7 @@ fun QuickRecordContent(
         minute: Int,
         phase: MeasurementPhase,
         spo2: Int,
+        pulseBpm: Int?,
         medicationStatus: MedicationStatus,
         feeling: FeelingTag,
         note: String,
@@ -151,6 +154,13 @@ fun QuickRecordContent(
                 ?: prefillDraft?.spo2
                 ?: if (initialPhase == MeasurementPhase.PRE_OXYGEN) 92 else 97
         )
+    }
+    val initialPulse = editingRecord?.pulseBpm ?: prefillDraft?.pulseBpm
+    var recordPulse by remember(editingRecord, prefillDraft) {
+        mutableStateOf(initialPulse != null || (editingRecord == null && prefillDraft == null))
+    }
+    var pulseBpm by remember(editingRecord, prefillDraft) {
+        mutableIntStateOf(initialPulse ?: 86)
     }
     var medicationStatus by remember(editingRecord, prefillDraft) {
         mutableStateOf(
@@ -273,6 +283,14 @@ fun QuickRecordContent(
             onValueChange = { spo2 = it }
         )
 
+        // Step 3b: Simultaneous Heart Rate Picker (PR bpm)
+        PulseTactilePicker(
+            enabled = recordPulse,
+            value = pulseBpm,
+            onToggleEnabled = { recordPulse = !recordPulse },
+            onValueChange = { pulseBpm = it }
+        )
+
         // Step 4: Medication Status (for observing drug efficacy)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -358,6 +376,7 @@ fun QuickRecordContent(
                     selectedMinute,
                     phase,
                     spo2,
+                    if (recordPulse) pulseBpm else null,
                     medicationStatus,
                     selectedFeeling,
                     note,
@@ -379,14 +398,178 @@ fun QuickRecordContent(
                 modifier = Modifier.size(20.dp)
             )
             Spacer(Modifier.width(8.dp))
+            val pulseLabel = if (recordPulse) " · 心率$pulseBpm" else ""
             Text(
                 text = if (editingRecord != null) {
-                    "保存修改（${"%02d:%02d".format(selectedHour, selectedMinute)} · $spo2%）"
+                    "保存修改（${"%02d:%02d".format(selectedHour, selectedMinute)} · $spo2%$pulseLabel）"
                 } else {
-                    "保存${phase.label} ${spo2}%（${"%02d:%02d".format(selectedHour, selectedMinute)}）"
+                    "保存${phase.label} ${spo2}%$pulseLabel"
                 },
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
             )
+        }
+    }
+}
+
+@Composable
+private fun PulseTactilePicker(
+    enabled: Boolean,
+    value: Int,
+    onToggleEnabled: () -> Unit,
+    onValueChange: (Int) -> Unit
+) {
+    val colors = WarmTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val presets = listOf(70, 80, 90, 100, 110)
+
+    WarmCard(contentPadding = 16.dp, cornerRadius = 22.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Favorite,
+                    contentDescription = null,
+                    tint = if (enabled) colors.attention else colors.inkMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column {
+                    Text(
+                        text = "同步心率（次/分）",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkPrimary
+                    )
+                    Text(
+                        text = "血氧仪 PR bpm 读数，可按需开启或跳过",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted
+                    )
+                }
+            }
+            Surface(
+                onClick = onToggleEnabled,
+                shape = RoundedCornerShape(12.dp),
+                color = if (enabled) colors.attentionSoft else colors.surfaceSoft
+            ) {
+                Text(
+                    text = if (enabled) "已开启" else "不记心率",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (enabled) colors.attention else colors.inkSecondary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        if (enabled) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Surface(
+                    onClick = {
+                        if (value > 40) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onValueChange(value - 1)
+                        }
+                    },
+                    shape = CircleShape,
+                    color = colors.surfaceSoft,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics { contentDescription = "心率减1" }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Remove, contentDescription = null, tint = colors.inkPrimary)
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = "$value",
+                        style = MaterialTheme.typography.displayMedium,
+                        color = colors.attention
+                    )
+                    Text(
+                        text = "次/分",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.attention.copy(alpha = 0.8f),
+                        modifier = Modifier.padding(bottom = 6.dp, start = 4.dp)
+                    )
+                }
+
+                Surface(
+                    onClick = {
+                        if (value < 180) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onValueChange(value + 1)
+                        }
+                    },
+                    shape = CircleShape,
+                    color = colors.attentionSoft,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics { contentDescription = "心率加1" }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.attention)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            Slider(
+                value = value.toFloat(),
+                onValueChange = {
+                    val next = it.roundToInt().coerceIn(40, 180)
+                    if (next != value) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onValueChange(next)
+                    }
+                },
+                valueRange = 40f..180f,
+                colors = SliderDefaults.colors(
+                    thumbColor = colors.attention,
+                    activeTrackColor = colors.attention,
+                    inactiveTrackColor = colors.surfaceSoft
+                )
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                presets.forEach { preset ->
+                    val active = value == preset
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (active) colors.attention else colors.surfaceSoft)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onValueChange(preset)
+                            }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "$preset",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (active) Color.White else colors.inkSecondary
+                        )
+                    }
+                }
+            }
         }
     }
 }

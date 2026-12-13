@@ -6,6 +6,7 @@ import com.warmoxygen.app.data.OxygenRecord
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 
 enum class CurveRange(val label: String, val days: Int?) {
     DAYS_7("近7天", 7),
@@ -14,10 +15,17 @@ enum class CurveRange(val label: String, val days: Int?) {
     ALL("全部", null)
 }
 
+enum class CurveMetric(val label: String) {
+    SPO2("血氧曲线"),
+    PULSE("心率曲线")
+}
+
 data class DailyOxygenSummary(
     val date: LocalDate,
     val avgPreSpo2: Float?,
     val avgPostSpo2: Float?,
+    val avgPrePulse: Float?,
+    val avgPostPulse: Float?,
     val preCount: Int,
     val postCount: Int,
     val hasMedicationAdjusted: Boolean,
@@ -29,6 +37,12 @@ data class DailyOxygenSummary(
 
     val avgDelta: Float?
         get() = if (avgPreSpo2 != null && avgPostSpo2 != null) avgPostSpo2 - avgPreSpo2 else null
+
+    val avgPulseOverall: Int?
+        get() {
+            val all = records.mapNotNull { it.pulseBpm }
+            return if (all.isNotEmpty()) all.average().roundToInt() else null
+        }
 
     val shortDateLabel: String
         get() = date.format(DateTimeFormatter.ofPattern("M/d"))
@@ -51,7 +65,9 @@ data class FiveDayGroup(
     val avgPreSpo2: Float?,
     val avgPostSpo2: Float?,
     val avgDelta: Float?,
-    val preDeltaFromPreviousGroup: Float?, // Baseline SpO2 shift vs previous 5-day cycle (tracks med effect!)
+    val avgPrePulse: Int?,
+    val avgPostPulse: Int?,
+    val preDeltaFromPreviousGroup: Float?,
     val recordedDaysCount: Int,
     val totalReadingsCount: Int,
     val hasMedicationAdjusted: Boolean
@@ -74,9 +90,6 @@ data class WarmStatusFeedback(
 
 object OxygenAnalytics {
 
-    /**
-     * Groups independent pre/post measurements into daily summaries sorted chronologically (oldest -> newest).
-     */
     fun buildDailySummaries(records: List<OxygenRecord>): List<DailyOxygenSummary> {
         if (records.isEmpty()) return emptyList()
         return records
@@ -89,11 +102,17 @@ object OxygenAnalytics {
 
                 val avgPre = if (preList.isNotEmpty()) preList.map { it.spo2 }.average().toFloat() else null
                 val avgPost = if (postList.isNotEmpty()) postList.map { it.spo2 }.average().toFloat() else null
+                val prePulses = preList.mapNotNull { it.pulseBpm }
+                val postPulses = postList.mapNotNull { it.pulseBpm }
+                val avgPrePulse = if (prePulses.isNotEmpty()) prePulses.average().toFloat() else null
+                val avgPostPulse = if (postPulses.isNotEmpty()) postPulses.average().toFloat() else null
 
                 DailyOxygenSummary(
                     date = date,
                     avgPreSpo2 = avgPre,
                     avgPostSpo2 = avgPost,
+                    avgPrePulse = avgPrePulse,
+                    avgPostPulse = avgPostPulse,
                     preCount = preList.size,
                     postCount = postList.size,
                     hasMedicationAdjusted = sortedDay.any { it.resolvedMedication() == MedicationStatus.ADJUSTED },
@@ -114,11 +133,6 @@ object OxygenAnalytics {
         return dailySummaries.filter { !it.date.isBefore(cutoff) }
     }
 
-    /**
-     * Partitions timeline into deterministic 5-day groups starting from the earliest recorded day.
-     * Also computes baseline (Pre-Oxygen) progression vs the previous 5-day group so family/doctors
-     * can clearly see whether medication is steadily lifting resting blood oxygen.
-     */
     fun buildFiveDayGroups(dailySummaries: List<DailyOxygenSummary>): List<FiveDayGroup> {
         if (dailySummaries.isEmpty()) return emptyList()
         val summaryByDate = dailySummaries.associateBy { it.date }
@@ -142,13 +156,18 @@ object OxygenAnalytics {
             }
             val filledDays = slots.mapNotNull { it.summary }
             val allGroupRecords = filledDays.flatMap { it.records }
-            val preValues = allGroupRecords.filter { it.resolvedPhase() == MeasurementPhase.PRE_OXYGEN }.map { it.spo2 }
-            val postValues = allGroupRecords.filter { it.resolvedPhase() == MeasurementPhase.POST_OXYGEN }.map { it.spo2 }
+            val preRecs = allGroupRecords.filter { it.resolvedPhase() == MeasurementPhase.PRE_OXYGEN }
+            val postRecs = allGroupRecords.filter { it.resolvedPhase() == MeasurementPhase.POST_OXYGEN }
 
-            val avgPre = if (preValues.isNotEmpty()) preValues.average().toFloat() else null
-            val avgPost = if (postValues.isNotEmpty()) postValues.average().toFloat() else null
+            val avgPre = if (preRecs.isNotEmpty()) preRecs.map { it.spo2 }.average().toFloat() else null
+            val avgPost = if (postRecs.isNotEmpty()) postRecs.map { it.spo2 }.average().toFloat() else null
             val avgDelta = if (avgPre != null && avgPost != null) avgPost - avgPre else null
             val preDeltaPrev = if (avgPre != null && previousAvgPre != null) avgPre - previousAvgPre!! else null
+
+            val prePulses = preRecs.mapNotNull { it.pulseBpm }
+            val postPulses = postRecs.mapNotNull { it.pulseBpm }
+            val avgPrePulse = if (prePulses.isNotEmpty()) prePulses.average().roundToInt() else null
+            val avgPostPulse = if (postPulses.isNotEmpty()) postPulses.average().roundToInt() else null
 
             if (avgPre != null) {
                 previousAvgPre = avgPre
@@ -162,6 +181,8 @@ object OxygenAnalytics {
                 avgPreSpo2 = avgPre,
                 avgPostSpo2 = avgPost,
                 avgDelta = avgDelta,
+                avgPrePulse = avgPrePulse,
+                avgPostPulse = avgPostPulse,
                 preDeltaFromPreviousGroup = preDeltaPrev,
                 recordedDaysCount = filledDays.size,
                 totalReadingsCount = allGroupRecords.size,
@@ -170,9 +191,6 @@ object OxygenAnalytics {
         }
     }
 
-    /**
-     * Gentle, reassuring feedback centered on daily readings and medication progress.
-     */
     fun buildWarmFeedback(
         latest: OxygenRecord?,
         todaySummary: DailyOxygenSummary?,
@@ -180,8 +198,8 @@ object OxygenAnalytics {
     ): WarmStatusFeedback {
         if (latest == null) {
             return WarmStatusFeedback(
-                headline = "随时记下每一次测量，陪伴慢慢好转",
-                subline = "不需要严格配对吸氧前后，拨动齿轮选好时间就能轻松存下一条血氧。",
+                headline = "随时记下每一次血氧与心率，陪伴慢慢好转",
+                subline = "支持直接上传微信聊天截图自动读取血氧仪屏幕，或拨动齿轮手动记录。",
                 isAttentionNeeded = false
             )
         }
@@ -191,40 +209,37 @@ object OxygenAnalytics {
             "本 5 天组吸氧前基础均值较上一组回升 ${String.format(Locale.US, "+%.1f%%", baselineTrend)}，用药调理正在起效。"
         } else {
             val count = todaySummary?.totalCount ?: 1
-            "今日已温和记录 $count 次血氧，持续记录能帮助医生更准确评估药效。"
+            "今日已温和记录 $count 次血氧与心率，持续记录能帮助医生更准确评估药效。"
         }
 
         val phaseLabel = latest.resolvedPhase().label
+        val pulsePart = latest.pulseBpm?.let { " · 心率 ${it}" } ?: ""
         return when {
             latest.spo2 >= 95 -> WarmStatusFeedback(
-                headline = "最近一次${phaseLabel} ${latest.spo2}%，状态安稳",
+                headline = "最近一次${phaseLabel} ${latest.spo2}%$pulsePart，状态安稳",
                 subline = trendNote,
                 isAttentionNeeded = false
             )
             latest.spo2 in 90..94 -> WarmStatusFeedback(
-                headline = "最近一次${phaseLabel} ${latest.spo2}%，请舒缓休息",
+                headline = "最近一次${phaseLabel} ${latest.spo2}%$pulsePart，请舒缓休息",
                 subline = trendNote,
                 isAttentionNeeded = false
             )
             else -> WarmStatusFeedback(
-                headline = "最近一次${phaseLabel} ${latest.spo2}%，请多留意呼吸",
+                headline = "最近一次${phaseLabel} ${latest.spo2}%$pulsePart，请多留意呼吸",
                 subline = "若伴有胸闷或明显气短，建议及时吸氧并联系家人或医生。",
                 isAttentionNeeded = true
             )
         }
     }
 
-    /**
-     * Generates a clean, doctor-friendly summary text with exact timestamps, medication tags,
-     * and 5-day group pre/post averages.
-     */
     fun buildDoctorShareSummary(
         groups: List<FiveDayGroup>,
         allRecords: List<OxygenRecord>
     ): String {
         if (allRecords.isEmpty()) return "暖氧手记：暂无血氧记录。"
         val sb = StringBuilder()
-        sb.appendLine("【暖氧手记 · 每日多次血氧与用药观察摘要】")
+        sb.appendLine("【暖氧手记 · 每日多次血氧/心率与用药观察摘要】")
         sb.appendLine("累计测量：${allRecords.size} 次（每 5 天为一组统计均值）")
         sb.appendLine()
         groups.reversed().forEach { g ->
@@ -232,18 +247,24 @@ object OxygenAnalytics {
             val postStr = g.avgPostSpo2?.let { String.format(Locale.US, "%.1f%%", it) } ?: "--"
             val deltaStr = g.avgDelta?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "--"
             sb.appendLine("${g.titleLabel}（共测 ${g.totalReadingsCount} 次）")
-            sb.appendLine("  5日均值：吸氧前 $preStr ｜ 吸氧后 $postStr（差值 $deltaStr）")
+            sb.appendLine("  5日血氧均值：吸氧前 $preStr ｜ 吸氧后 $postStr（差值 $deltaStr）")
+            if (g.avgPrePulse != null || g.avgPostPulse != null) {
+                val pPre = g.avgPrePulse?.let { "${it}次/分" } ?: "--"
+                val pPost = g.avgPostPulse?.let { "${it}次/分" } ?: "--"
+                sb.appendLine("  5日心率均值：吸氧前 $pPre ｜ 吸氧后 $pPost")
+            }
             g.preDeltaFromPreviousGroup?.let { shift ->
-                sb.appendLine("  基础趋势：吸氧前均值较上一组 ${String.format(Locale.US, "%+.1f%%", shift)}")
+                sb.appendLine("  基础趋势：吸氧前血氧较上一组 ${String.format(Locale.US, "%+.1f%%", shift)}")
             }
             g.slots.mapNotNull { it.summary }.forEach { day ->
                 val dayItems = day.records.joinToString("、") { rec ->
+                    val pulseTag = rec.pulseBpm?.let { "/心率$it" } ?: ""
                     val medTag = when (rec.resolvedMedication()) {
                         MedicationStatus.ADJUSTED -> "[调药]"
                         MedicationStatus.TAKEN -> "[服药]"
                         MedicationStatus.NONE -> ""
                     }
-                    "${rec.formattedTime} ${rec.resolvedPhase().shortLabel}${rec.spo2}%$medTag"
+                    "${rec.formattedTime} ${rec.resolvedPhase().shortLabel}${rec.spo2}%$pulseTag$medTag"
                 }
                 sb.appendLine("  · ${day.fullDateLabel}：$dayItems")
             }

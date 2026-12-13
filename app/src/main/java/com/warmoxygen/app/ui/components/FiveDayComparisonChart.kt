@@ -456,7 +456,8 @@ private fun WithinGroupPairedBarCanvas(
         if (selectedSummary != null) {
             Spacer(Modifier.height(6.dp))
             val detailLine = selectedSummary.records.joinToString(" · ") { rec ->
-                "${rec.formattedTime} ${rec.resolvedPhase().shortLabel}${rec.spo2}%"
+                val pulsePart = rec.pulseBpm?.let { "/♥$it" } ?: ""
+                "${rec.formattedTime} ${rec.resolvedPhase().shortLabel}${rec.spo2}%$pulsePart"
             }
             Column(
                 modifier = Modifier
@@ -669,6 +670,30 @@ private fun GroupSummaryStrip(group: FiveDayGroup) {
                 value = group.avgDelta?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "--",
                 valueColor = colors.positive
             )
+        }
+
+        // Optional 5-day Heart Rate average strip
+        if (group.avgPrePulse != null || group.avgPostPulse != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.attentionSoft.copy(alpha = 0.65f))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "5天心率均值（次/分）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.inkSecondary
+                )
+                Text(
+                    text = "前 ${group.avgPrePulse ?: "--"}  →  后 ${group.avgPostPulse ?: "--"}",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = colors.attention
+                )
+            }
         }
 
         // Baseline trend vs previous 5-day group (key indicator of medication effectiveness!)

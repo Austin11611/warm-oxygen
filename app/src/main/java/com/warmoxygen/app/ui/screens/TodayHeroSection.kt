@@ -230,6 +230,13 @@ fun TodayHeroCard(
                             modifier = Modifier.padding(bottom = 8.dp, start = 2.dp)
                         )
                     }
+                    todaySummary?.avgPrePulse?.let { p ->
+                        Text(
+                            text = "心率 ${p.roundToInt()} 次/分",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkSecondary
+                        )
+                    }
                 }
 
                 Icon(
@@ -256,6 +263,13 @@ fun TodayHeroCard(
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.postOxygen.copy(alpha = 0.8f),
                             modifier = Modifier.padding(bottom = 8.dp, start = 2.dp)
+                        )
+                    }
+                    todaySummary?.avgPostPulse?.let { p ->
+                        Text(
+                            text = "心率 ${p.roundToInt()} 次/分",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkSecondary
                         )
                     }
                 }
@@ -289,7 +303,7 @@ fun TodayHeroCard(
                                 color = colors.inkSecondary
                             )
                             Text(
-                                text = "${rec.resolvedPhase().shortLabel}${rec.spo2}%",
+                                text = "${rec.resolvedPhase().shortLabel}${rec.spo2}%${rec.pulseBpm?.let { " · ♥$it" } ?: ""}",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 color = chipFg
                             )

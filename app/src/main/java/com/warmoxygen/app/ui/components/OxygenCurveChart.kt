@@ -54,48 +54,87 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.warmoxygen.app.domain.CurveMetric
 import com.warmoxygen.app.domain.CurveRange
 import com.warmoxygen.app.domain.DailyOxygenSummary
 import com.warmoxygen.app.ui.theme.WarmTheme
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Editorial Dual-Curve SpO2 Trend Chart supporting uneven multiple daily readings
- * and medication-adjustment milestone markers.
+ * Editorial Dual-Curve Trend Chart supporting both SpO2 (%) and Heart Rate (bpm),
+ * uneven daily multi-readings, and medication-adjustment milestone markers.
  */
 @Composable
 fun OxygenCurveChartCard(
     summaries: List<DailyOxygenSummary>,
     selectedRange: CurveRange,
+    selectedMetric: CurveMetric = CurveMetric.SPO2,
     onSelectRange: (CurveRange) -> Unit,
+    onSelectMetric: (CurveMetric) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = WarmTheme.colors
-    var selectedIdx by remember(summaries.size, selectedRange) {
+    val isPulse = selectedMetric == CurveMetric.PULSE
+
+    var selectedIdx by remember(summaries.size, selectedRange, selectedMetric) {
         mutableIntStateOf((summaries.size - 1).coerceAtLeast(0))
     }
-    var revealTarget by remember(selectedRange) { mutableStateOf(0f) }
-    LaunchedEffect(selectedRange, summaries.size) {
+    var revealTarget by remember(selectedRange, selectedMetric) { mutableStateOf(0f) }
+    LaunchedEffect(selectedRange, selectedMetric, summaries.size) {
         revealTarget = 1f
     }
     val revealProgress by animateFloatAsState(
         targetValue = revealTarget,
-        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
         label = "curveReveal"
     )
 
     WarmCard(modifier = modifier.fillMaxWidth()) {
         SectionHeader(
-            title = "血氧变化曲线",
-            subtitle = "观察每日吸氧前基础值与吸氧后走势，追踪用药改善"
+            title = if (isPulse) "心率变化曲线" else "血氧变化曲线",
+            subtitle = if (isPulse) "观察每日吸氧前/后心率走势，静息舒适区 60–100 次/分" else "观察每日吸氧前基础值与吸氧后走势，追踪用药改善",
+            trailing = {
+                // Compact SpO2 / Pulse switcher pill
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceSoft)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    CurveMetric.entries.forEach { m ->
+                        val active = m == selectedMetric
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (active) colors.card else Color.Transparent)
+                                .clickable { onSelectMetric(m) }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = if (m == CurveMetric.SPO2) "血氧" else "心率",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                                ),
+                                color = if (active) {
+                                    if (m == CurveMetric.PULSE) colors.attention else colors.postOxygen
+                                } else {
+                                    colors.inkSecondary
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         )
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
 
         Row(
             modifier = Modifier
@@ -129,7 +168,10 @@ fun OxygenCurveChartCard(
 
         Spacer(Modifier.height(14.dp))
 
-        if (summaries.isEmpty()) {
+        val preValuesPresent = summaries.any { if (isPulse) it.avgPrePulse != null else it.avgPreSpo2 != null }
+        val postValuesPresent = summaries.any { if (isPulse) it.avgPostPulse != null else it.avgPostSpo2 != null }
+
+        if (summaries.isEmpty() || (!preValuesPresent && !postValuesPresent)) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -139,7 +181,7 @@ fun OxygenCurveChartCard(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "记录第一条血氧后，这里会绘出温暖的呼吸曲线",
+                    text = if (isPulse) "记录同步心率后，这里会绘出心率走势曲线" else "记录第一条血氧后，这里会绘出温暖的呼吸曲线",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.inkSecondary
                 )
@@ -150,6 +192,10 @@ fun OxygenCurveChartCard(
         val activeDay = summaries.getOrNull(selectedIdx.coerceIn(0, summaries.lastIndex))
 
         if (activeDay != null) {
+            val preVal = if (isPulse) activeDay.avgPrePulse else activeDay.avgPreSpo2
+            val postVal = if (isPulse) activeDay.avgPostPulse else activeDay.avgPostSpo2
+            val unit = if (isPulse) "" else "%"
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -210,7 +256,7 @@ fun OxygenCurveChartCard(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = activeDay.avgPreSpo2?.let { "前 ${it.roundToInt()}%" } ?: "前 --",
+                            text = preVal?.let { "前 ${it.roundToInt()}$unit" } ?: "前 --",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.preOxygen
                         )
@@ -220,15 +266,18 @@ fun OxygenCurveChartCard(
                             color = colors.inkMuted
                         )
                         Text(
-                            text = activeDay.avgPostSpo2?.let { "后 ${it.roundToInt()}%" } ?: "后 --",
+                            text = postVal?.let { "后 ${it.roundToInt()}$unit" } ?: "后 --",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = colors.postOxygen
+                            color = if (isPulse) colors.attention else colors.postOxygen
                         )
-                        activeDay.avgDelta?.let { delta ->
+                        if (preVal != null && postVal != null) {
+                            val delta = postVal - preVal
                             val sign = if (delta >= 0f) "+" else ""
+                            // For SpO2 higher is positive; for resting pulse lower after oxygen is calmer!
+                            val isGood = if (isPulse) delta <= 0f else delta >= 0f
                             DeltaBadge(
-                                deltaText = "$sign${String.format(Locale.US, "%.1f", delta)}%",
-                                isPositive = delta >= 0f
+                                deltaText = if (isPulse) "$sign${delta.roundToInt()} bpm" else "$sign${String.format(Locale.US, "%.1f", delta)}%",
+                                isPositive = isGood
                             )
                         }
                     }
@@ -253,10 +302,25 @@ fun OxygenCurveChartCard(
         val textMeasurer = rememberTextMeasurer()
         val density = LocalDensity.current
 
-        val allValues = summaries.flatMap { listOfNotNull(it.avgPreSpo2, it.avgPostSpo2) }
-        val minVal = max(75f, floor(((allValues.minOrNull() ?: 88f) - 3f) / 2f) * 2f)
-        val maxVal = 100f
+        val allValues = summaries.flatMap {
+            if (isPulse) listOfNotNull(it.avgPrePulse, it.avgPostPulse)
+            else listOfNotNull(it.avgPreSpo2, it.avgPostSpo2)
+        }
+
+        val minVal = if (isPulse) {
+            max(45f, floor(((allValues.minOrNull() ?: 65f) - 8f) / 10f) * 10f)
+        } else {
+            max(75f, floor(((allValues.minOrNull() ?: 88f) - 3f) / 2f) * 2f)
+        }
+        val maxVal = if (isPulse) {
+            min(160f, ceil(((allValues.maxOrNull() ?: 110f) + 8f) / 10f) * 10f).coerceAtLeast(110f)
+        } else {
+            100f
+        }
         val ySpan = (maxVal - minVal).coerceAtLeast(8f)
+
+        val postColor = if (isPulse) colors.attention else colors.postOxygen
+        val postColorBright = if (isPulse) colors.attention.copy(alpha = 0.85f) else colors.postOxygenBright
 
         val axisLabelStyle = TextStyle(
             fontSize = 11.sp,
@@ -274,7 +338,7 @@ fun OxygenCurveChartCard(
                 .fillMaxWidth()
                 .height(228.dp)
                 .semantics {
-                    contentDescription = "吸氧前后血氧变化曲线图，点击或滑动可查看每日详细数值"
+                    contentDescription = if (isPulse) "心率变化曲线图" else "吸氧前后血氧变化曲线图"
                 }
                 .pointerInput(summaries) {
                     detectTapGestures { offset ->
@@ -310,9 +374,9 @@ fun OxygenCurveChartCard(
                 return topPad + plotH * (1f - norm)
             }
 
-            // 1. Comfort Zone Band (95% - 100%)
-            val comfortTop = yFor(100f)
-            val comfortBottom = yFor(95f.coerceAtLeast(minVal))
+            // 1. Comfort Zone Band (SpO2: 95-100%, Pulse: 60-100 bpm)
+            val comfortTop = yFor(if (isPulse) 100f.coerceAtMost(maxVal) else 100f)
+            val comfortBottom = yFor(if (isPulse) 60f.coerceAtLeast(minVal) else 95f.coerceAtLeast(minVal))
             if (comfortBottom > comfortTop) {
                 drawRect(
                     color = colors.comfortBand,
@@ -322,10 +386,14 @@ fun OxygenCurveChartCard(
             }
 
             // 2. Horizontal Grid & Y-Axis Labels
-            val gridSteps = listOf(100, 95, 90, 85, 80).filter { it >= minVal.toInt() }
+            val gridSteps = if (isPulse) {
+                listOf(140, 120, 100, 80, 60).filter { it.toFloat() in minVal..maxVal }
+            } else {
+                listOf(100, 95, 90, 85, 80).filter { it >= minVal.toInt() }
+            }
             gridSteps.forEach { tick ->
                 val y = yFor(tick.toFloat())
-                val isAttentionLine = tick == 90
+                val isAttentionLine = (!isPulse && tick == 90) || (isPulse && tick == 100)
                 drawLine(
                     color = if (isAttentionLine) colors.attention.copy(alpha = 0.25f) else colors.divider,
                     start = Offset(leftPad, y),
@@ -333,14 +401,15 @@ fun OxygenCurveChartCard(
                     strokeWidth = if (isAttentionLine) 1.5f else 1.2f,
                     pathEffect = if (isAttentionLine) PathEffect.dashPathEffect(floatArrayOf(8f, 8f)) else null
                 )
-                val measured = textMeasurer.measure("$tick%", axisLabelStyle)
+                val labelStr = if (isPulse) "$tick" else "$tick%"
+                val measured = textMeasurer.measure(labelStr, axisLabelStyle)
                 drawText(
                     textLayoutResult = measured,
                     topLeft = Offset(0f, y - measured.size.height / 2f)
                 )
             }
 
-            // 3. Medication Adjustment Vertical Milestone Markers
+            // 3. Medication Adjustment Milestone Markers
             summaries.forEachIndexed { idx, day ->
                 if (day.hasMedicationAdjusted) {
                     val mx = xFor(idx)
@@ -362,36 +431,36 @@ fun OxygenCurveChartCard(
                 }
             }
 
-            // 4. Independent Pre & Post point lists
+            // 4. Curves
             val prePoints = summaries.mapIndexedNotNull { idx, d ->
-                d.avgPreSpo2?.let { Offset(xFor(idx), yFor(it)) }
+                (if (isPulse) d.avgPrePulse else d.avgPreSpo2)?.let { Offset(xFor(idx), yFor(it)) }
             }
             val postPoints = summaries.mapIndexedNotNull { idx, d ->
-                d.avgPostSpo2?.let { Offset(xFor(idx), yFor(it)) }
+                (if (isPulse) d.avgPostPulse else d.avgPostSpo2)?.let { Offset(xFor(idx), yFor(it)) }
             }
-            val pairedTop = mutableListOf<Offset>()
-            val pairedBottom = mutableListOf<Offset>()
-            summaries.forEachIndexed { idx, d ->
-                if (d.avgPreSpo2 != null && d.avgPostSpo2 != null) {
-                    pairedTop.add(Offset(xFor(idx), yFor(d.avgPostSpo2)))
-                    pairedBottom.add(Offset(xFor(idx), yFor(d.avgPreSpo2)))
+
+            if (!isPulse) {
+                val pairedTop = mutableListOf<Offset>()
+                val pairedBottom = mutableListOf<Offset>()
+                summaries.forEachIndexed { idx, d ->
+                    if (d.avgPreSpo2 != null && d.avgPostSpo2 != null) {
+                        pairedTop.add(Offset(xFor(idx), yFor(d.avgPostSpo2)))
+                        pairedBottom.add(Offset(xFor(idx), yFor(d.avgPreSpo2)))
+                    }
+                }
+                if (pairedTop.size >= 2) {
+                    val ribbonPath = buildSmoothRibbonPath(pairedTop, pairedBottom, revealProgress)
+                    drawPath(
+                        path = ribbonPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(colors.ribbonTop, colors.ribbonBottom),
+                            startY = topPad,
+                            endY = topPad + plotH
+                        )
+                    )
                 }
             }
 
-            // 5. Warm Ribbon between Post & Pre curves
-            if (pairedTop.size >= 2) {
-                val ribbonPath = buildSmoothRibbonPath(pairedTop, pairedBottom, revealProgress)
-                drawPath(
-                    path = ribbonPath,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(colors.ribbonTop, colors.ribbonBottom),
-                        startY = topPad,
-                        endY = topPad + plotH
-                    )
-                )
-            }
-
-            // 6. Pre-Oxygen Smooth Curve
             if (prePoints.size >= 2) {
                 val prePath = buildSmoothSplinePath(prePoints, revealProgress)
                 drawPath(
@@ -406,12 +475,11 @@ fun OxygenCurveChartCard(
                 )
             }
 
-            // 7. Post-Oxygen Smooth Curve
             if (postPoints.size >= 2) {
                 val postPath = buildSmoothSplinePath(postPoints, revealProgress)
                 drawPath(
                     path = postPath,
-                    color = colors.postOxygenBright.copy(alpha = 0.22f),
+                    color = postColorBright.copy(alpha = 0.22f),
                     style = Stroke(
                         width = with(density) { 8.dp.toPx() },
                         cap = StrokeCap.Round,
@@ -420,9 +488,7 @@ fun OxygenCurveChartCard(
                 )
                 drawPath(
                     path = postPath,
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(colors.postOxygen, colors.postOxygenBright)
-                    ),
+                    brush = Brush.horizontalGradient(colors = listOf(postColor, postColorBright)),
                     style = Stroke(
                         width = with(density) { 3.2.dp.toPx() },
                         cap = StrokeCap.Round,
@@ -431,21 +497,24 @@ fun OxygenCurveChartCard(
                 )
             }
 
-            // 8. Selected Day Guide Line
+            // Selected Day Guide Line
             val safeSel = selectedIdx.coerceIn(0, summaries.lastIndex)
             val selX = xFor(safeSel)
             drawLine(
-                color = colors.postOxygen.copy(alpha = 0.28f),
+                color = postColor.copy(alpha = 0.28f),
                 start = Offset(selX, topPad),
                 end = Offset(selX, topPad + plotH),
                 strokeWidth = 2f,
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
             )
 
-            // 9. Data Points
+            // Data Points
             summaries.forEachIndexed { idx, day ->
                 val isSelected = idx == safeSel
-                day.avgPreSpo2?.let { pre ->
+                val preV = if (isPulse) day.avgPrePulse else day.avgPreSpo2
+                val postV = if (isPulse) day.avgPostPulse else day.avgPostSpo2
+
+                preV?.let { pre ->
                     val prePt = Offset(xFor(idx), yFor(pre))
                     val preR = with(density) { (if (isSelected) 5.5.dp else 3.2.dp).toPx() }
                     if (isSelected) {
@@ -455,18 +524,18 @@ fun OxygenCurveChartCard(
                     drawCircle(color = colors.preOxygen, radius = preR, center = prePt)
                 }
 
-                day.avgPostSpo2?.let { post ->
+                postV?.let { post ->
                     val postPt = Offset(xFor(idx), yFor(post))
                     val postR = with(density) { (if (isSelected) 6.dp else 3.8.dp).toPx() }
                     if (isSelected) {
-                        drawCircle(color = colors.postOxygen.copy(alpha = 0.22f), radius = postR * 2.1f, center = postPt)
+                        drawCircle(color = postColor.copy(alpha = 0.22f), radius = postR * 2.1f, center = postPt)
                     }
                     drawCircle(color = colors.card, radius = postR + 2.2f, center = postPt)
-                    drawCircle(color = colors.postOxygen, radius = postR, center = postPt)
+                    drawCircle(color = postColor, radius = postR, center = postPt)
                 }
             }
 
-            // 10. X-Axis Date Labels
+            // X-Axis Labels
             val labelStep = max(1, (summaries.size + 4) / 5)
             summaries.forEachIndexed { idx, day ->
                 val showLabel = idx == 0 || idx == summaries.lastIndex || idx % labelStep == 0
@@ -489,8 +558,8 @@ fun OxygenCurveChartCard(
             horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LegendDot(color = colors.preOxygen, label = "吸氧前均值", isDashed = true)
-            LegendDot(color = colors.postOxygen, label = "吸氧后均值")
+            LegendDot(color = colors.preOxygen, label = if (isPulse) "吸氧前心率" else "吸氧前均值", isDashed = true)
+            LegendDot(color = postColor, label = if (isPulse) "吸氧后心率" else "吸氧后均值")
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -502,7 +571,7 @@ fun OxygenCurveChartCard(
                         .background(colors.positiveSoft)
                 )
                 Text(
-                    text = "舒适区 95%+",
+                    text = if (isPulse) "静息 60–100" else "舒适区 95%+",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.inkSecondary
                 )

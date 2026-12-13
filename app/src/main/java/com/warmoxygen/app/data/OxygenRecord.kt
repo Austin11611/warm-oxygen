@@ -41,6 +41,8 @@ data class OxygenRecord(
     val phase: String = MeasurementPhase.PRE_OXYGEN.name,
     /** Single SpO2 measurement value (70..100) */
     val spo2: Int,
+    /** Optional simultaneous heart rate / pulse reading in bpm (35..200) */
+    val pulseBpm: Int? = null,
     val feelingTag: String = FeelingTag.CALM.name,
     /** Medication status to help evaluate whether medication improves SpO2 over 5-day cycles */
     val medicationStatus: String = MedicationStatus.NONE.name,

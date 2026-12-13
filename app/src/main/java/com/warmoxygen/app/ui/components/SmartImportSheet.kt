@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Tune
@@ -580,7 +581,7 @@ private fun ParsedDraftCard(
                     else -> "默认当前时间"
                 }
                 Text(
-                    text = if (draft.pulseBpm != null) "$timeOrigin · 心率 ${draft.pulseBpm}" else timeOrigin,
+                    text = timeOrigin,
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted
                 )
@@ -594,10 +595,10 @@ private fun ParsedDraftCard(
                     onClick = { if (draft.spo2 > 70) onUpdate(draft.copy(spo2 = draft.spo2 - 1)) },
                     shape = CircleShape,
                     color = colors.surfaceSoft,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Remove, contentDescription = "减1%", tint = colors.inkPrimary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Remove, contentDescription = "血氧减1%", tint = colors.inkPrimary, modifier = Modifier.size(16.dp))
                     }
                 }
 
@@ -611,11 +612,87 @@ private fun ParsedDraftCard(
                     onClick = { if (draft.spo2 < 100) onUpdate(draft.copy(spo2 = draft.spo2 + 1)) },
                     shape = CircleShape,
                     color = accentSoft,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Add, contentDescription = "加1%", tint = accent, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Add, contentDescription = "血氧加1%", tint = accent, modifier = Modifier.size(16.dp))
                     }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Row 2b: Simultaneous Heart Rate quick stepper (PR bpm)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.canvas.copy(alpha = 0.75f))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Favorite,
+                    contentDescription = null,
+                    tint = colors.attention,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "同步心率",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.inkSecondary
+                )
+            }
+
+            if (draft.pulseBpm != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        onClick = { if (draft.pulseBpm > 40) onUpdate(draft.copy(pulseBpm = draft.pulseBpm - 1)) },
+                        shape = CircleShape,
+                        color = colors.surfaceSoft,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "心率减1", tint = colors.inkPrimary, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                    Text(
+                        text = "${draft.pulseBpm} 次/分",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.attention
+                    )
+                    Surface(
+                        onClick = { if (draft.pulseBpm < 180) onUpdate(draft.copy(pulseBpm = draft.pulseBpm + 1)) },
+                        shape = CircleShape,
+                        color = colors.attentionSoft,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Add, contentDescription = "心率加1", tint = colors.attention, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    onClick = { onUpdate(draft.copy(pulseBpm = 85)) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.attentionSoft
+                ) {
+                    Text(
+                        text = "+ 补记心率",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.attention,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
             }
         }

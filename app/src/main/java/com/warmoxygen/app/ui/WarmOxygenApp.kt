@@ -171,6 +171,7 @@ fun WarmOxygenApp(
                     onDeleteRecord = viewModel::deleteRecord,
                     onClearSample = viewModel::clearSampleData,
                     onSelectRange = viewModel::setCurveRange,
+                    onSelectMetric = viewModel::setCurveMetric,
                     onSelectGroup = viewModel::selectFiveDayGroup,
                     onSelectComparisonMode = viewModel::setComparisonMode,
                     onShareToDoctor = shareSummary
@@ -192,6 +193,7 @@ fun WarmOxygenApp(
                     onDeleteRecord = viewModel::deleteRecord,
                     onClearSample = viewModel::clearSampleData,
                     onSelectRange = viewModel::setCurveRange,
+                    onSelectMetric = viewModel::setCurveMetric,
                     onSelectGroup = viewModel::selectFiveDayGroup,
                     onSelectComparisonMode = viewModel::setComparisonMode,
                     onShareToDoctor = shareSummary
@@ -241,13 +243,14 @@ fun WarmOxygenApp(
                     editingRecord = null
                     prefillDraft = null
                 },
-                onSave = { date, hour, minute, phase, spo2, medStatus, feeling, note, editing ->
+                onSave = { date, hour, minute, phase, spo2, pulseBpm, medStatus, feeling, note, editing ->
                     viewModel.saveMeasurement(
                         date = date,
                         hour = hour,
                         minute = minute,
                         phase = phase,
                         spo2 = spo2,
+                        pulseBpm = pulseBpm,
                         medicationStatus = medStatus,
                         feeling = feeling,
                         note = note,
@@ -277,6 +280,7 @@ private fun CompactSlabAndCoverScaffold(
     onDeleteRecord: (OxygenRecord) -> Unit,
     onClearSample: () -> Unit,
     onSelectRange: (com.warmoxygen.app.domain.CurveRange) -> Unit,
+    onSelectMetric: (com.warmoxygen.app.domain.CurveMetric) -> Unit,
     onSelectGroup: (Int) -> Unit,
     onSelectComparisonMode: (com.warmoxygen.app.viewmodel.ComparisonMode) -> Unit,
     onShareToDoctor: () -> Unit
@@ -384,7 +388,9 @@ private fun CompactSlabAndCoverScaffold(
                         OxygenCurveChartCard(
                             summaries = uiState.curveSummaries,
                             selectedRange = uiState.curveRange,
-                            onSelectRange = onSelectRange
+                            selectedMetric = uiState.curveMetric,
+                            onSelectRange = onSelectRange,
+                            onSelectMetric = onSelectMetric
                         )
                     }
                     item {
@@ -403,7 +409,9 @@ private fun CompactSlabAndCoverScaffold(
                         OxygenCurveChartCard(
                             summaries = uiState.curveSummaries,
                             selectedRange = uiState.curveRange,
-                            onSelectRange = onSelectRange
+                            selectedMetric = uiState.curveMetric,
+                            onSelectRange = onSelectRange,
+                            onSelectMetric = onSelectMetric
                         )
                     }
                     item {
@@ -449,6 +457,7 @@ private fun UnfoldedZFoldDualPaneScaffold(
     onDeleteRecord: (OxygenRecord) -> Unit,
     onClearSample: () -> Unit,
     onSelectRange: (com.warmoxygen.app.domain.CurveRange) -> Unit,
+    onSelectMetric: (com.warmoxygen.app.domain.CurveMetric) -> Unit,
     onSelectGroup: (Int) -> Unit,
     onSelectComparisonMode: (com.warmoxygen.app.viewmodel.ComparisonMode) -> Unit,
     onShareToDoctor: () -> Unit
@@ -589,7 +598,9 @@ private fun UnfoldedZFoldDualPaneScaffold(
                         OxygenCurveChartCard(
                             summaries = uiState.curveSummaries,
                             selectedRange = uiState.curveRange,
-                            onSelectRange = onSelectRange
+                            selectedMetric = uiState.curveMetric,
+                            onSelectRange = onSelectRange,
+                            onSelectMetric = onSelectMetric
                         )
                     }
                     item {
@@ -641,7 +652,9 @@ private fun TabletopBedsideLayout(
                     OxygenCurveChartCard(
                         summaries = uiState.curveSummaries,
                         selectedRange = uiState.curveRange,
+                        selectedMetric = uiState.curveMetric,
                         onSelectRange = viewModel::setCurveRange,
+                        onSelectMetric = viewModel::setCurveMetric,
                         modifier = Modifier.weight(1f)
                     )
                     FiveDayComparisonChartCard(
@@ -680,13 +693,14 @@ private fun TabletopBedsideLayout(
                     initialPhase = MeasurementPhase.PRE_OXYGEN,
                     editingRecord = null,
                     onClose = null,
-                    onSave = { date, hour, minute, phase, spo2, medStatus, feeling, note, editing ->
+                    onSave = { date, hour, minute, phase, spo2, pulseBpm, medStatus, feeling, note, editing ->
                         viewModel.saveMeasurement(
                             date = date,
                             hour = hour,
                             minute = minute,
                             phase = phase,
                             spo2 = spo2,
+                            pulseBpm = pulseBpm,
                             medicationStatus = medStatus,
                             feeling = feeling,
                             note = note,

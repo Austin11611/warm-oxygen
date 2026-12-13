@@ -110,7 +110,7 @@ fun GearTimeRecorderPreview() {
             initialPhase = MeasurementPhase.PRE_OXYGEN,
             editingRecord = null,
             onClose = {},
-            onSave = { _, _, _, _, _, _, _, _, _ -> },
+            onSave = { _, _, _, _, _, _, _, _, _, _ -> },
             modifier = Modifier
                 .fillMaxSize()
                 .background(WarmTheme.colors.canvas)
