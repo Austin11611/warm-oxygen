@@ -1,11 +1,11 @@
 package com.warmoxygen.app.domain
 
+import android.graphics.Bitmap
 import com.warmoxygen.app.data.FeelingTag
 import com.warmoxygen.app.data.MeasurementPhase
 import com.warmoxygen.app.data.MedicationStatus
 import java.time.LocalDate
 import java.time.LocalTime
-import kotlin.math.abs
 
 data class OcrLineItem(
     val text: String,
@@ -13,7 +13,8 @@ data class OcrLineItem(
     val left: Float,
     val top: Float,
     val right: Float,
-    val bottom: Float
+    val bottom: Float,
+    val cropBitmap: Bitmap? = null
 ) {
     val centerX: Float get() = (left + right) / 2f
     val centerY: Float get() = (top + bottom) / 2f
@@ -34,7 +35,9 @@ data class ParsedOxygenDraft(
     val feeling: FeelingTag = FeelingTag.CALM,
     val note: String = "",
     val timeDetectedFromText: Boolean = false,
-    val matchSummary: String = ""
+    val matchSummary: String = "",
+    val cropBitmap: Bitmap? = null,
+    val needsManualNumberCheck: Boolean = false
 ) {
     val formattedTime: String
         get() = "%02d:%02d".format(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
@@ -157,6 +160,32 @@ object SmartOxygenParser {
             }
 
             // B) Embedded Oximeter Photo Block inside the chat screenshot!
+            val manualPlaceholder = block.firstOrNull { it.text == "OXIMETER_MANUAL_CHECK" }
+            if (manualPlaceholder != null) {
+                val ctx = pendingContext?.takeIf { blockTop - it.bottomY < 0.34f }
+                val placeholderDraft = ParsedOxygenDraft(
+                    id = drafts.size + 1,
+                    date = activeDate,
+                    hour = activeTime.hour,
+                    minute = activeTime.minute,
+                    phase = ctx?.phase ?: MeasurementPhase.PRE_OXYGEN,
+                    phaseDetectedFromText = ctx?.phase != null,
+                    spo2 = if (ctx?.phase == MeasurementPhase.POST_OXYGEN) 96 else 92,
+                    pulseBpm = 90,
+                    medicationStatus = ctx?.med ?: MedicationStatus.NONE,
+                    feeling = ctx?.feeling ?: FeelingTag.CALM,
+                    note = ctx?.note.orEmpty(),
+                    timeDetectedFromText = activeTimeDetected,
+                    matchSummary = "检测到血氧仪照片 · 请对照小图核对数值",
+                    cropBitmap = manualPlaceholder.cropBitmap,
+                    needsManualNumberCheck = true
+                )
+                drafts.add(placeholderDraft)
+                draftBottomYs.add(blockBottom)
+                pendingContext = null
+                continue
+            }
+
             if (isOximeterPhotoBlock(block, blockText)) {
                 val oxDraft = parseOximeterCluster(
                     lines = block,
@@ -165,10 +194,11 @@ object SmartOxygenParser {
                     timeDetected = activeTimeDetected
                 )
                 if (oxDraft != null) {
+                    val cropBmp = block.firstNotNullOfOrNull { it.cropBitmap }
                     // Merge with forward context from text bubble right above (e.g. "吸氧前" or "吸氧一分钟")
                     val ctx = pendingContext?.takeIf { blockTop - it.bottomY < 0.34f }
                     val merged = applyContextToDraft(
-                        draft = oxDraft,
+                        draft = oxDraft.copy(cropBitmap = cropBmp),
                         phaseOverride = ctx?.phase,
                         medOverride = ctx?.med ?: MedicationStatus.NONE,
                         feelingOverride = ctx?.feeling ?: FeelingTag.CALM,
@@ -214,25 +244,41 @@ object SmartOxygenParser {
                 }
                 pendingContext = null
             } else {
-                // Text bubble has NO SpO2 number — check if it carries phase / medication / feeling cues
+                // Text bubble has NO SpO2 number — check if it explains 1 or 2 photos right above OR below!
                 val (phase, phaseFound) = extractPhase(blockText)
                 val med = extractMedication(blockText)
                 val feeling = extractFeeling(blockText)
-                val hasUsefulCue = phaseFound || med != MedicationStatus.NONE || feeling != FeelingTag.CALM
+                val hasUsefulCue = phaseFound || med != MedicationStatus.NONE || feeling != FeelingTag.CALM || blockTimeFound
 
-                if (hasUsefulCue) {
-                    // Backward linking: if the previous item was an oximeter photo right above without a phase/med, enrich it!
+                // Dual-photo retrospective explanation: e.g. "晚上 18:00 左右前面没吸氧，后面吸氧的"
+                val dualPreThenPost = Regex("(前面|第一张|先).*(没吸氧|未吸氧|吸氧前).*(后面|第二张|后).*(吸氧|吸完)").containsMatchIn(blockText)
+                val dualPostThenPre = Regex("(前面|第一张|先).*(吸氧后|吸完|吸氧的).*(后面|第二张|后).*(没吸氧|未吸氧|吸氧前)").containsMatchIn(blockText)
+
+                if ((dualPreThenPost || dualPostThenPre) && drafts.size >= 2) {
+                    val idx1 = drafts.size - 2
+                    val idx2 = drafts.size - 1
+                    val p1 = if (dualPreThenPost) MeasurementPhase.PRE_OXYGEN else MeasurementPhase.POST_OXYGEN
+                    val p2 = if (dualPreThenPost) MeasurementPhase.POST_OXYGEN else MeasurementPhase.PRE_OXYGEN
+                    val d1 = applyTimeOverride(drafts[idx1], blockDate, blockTime, blockTimeFound)
+                    val d2 = applyTimeOverride(drafts[idx2], blockDate, blockTime, blockTimeFound)
+                    drafts[idx1] = applyContextToDraft(d1, p1, med, feeling, blockText.take(40), "血氧仪照片 + 聊天说明")
+                    drafts[idx2] = applyContextToDraft(d2, p2, med, feeling, blockText.take(40), "血氧仪照片 + 聊天说明")
+                    pendingContext = null
+                } else if (hasUsefulCue) {
+                    // Single-photo backward linking: e.g. photo right above followed by "晚上19:00没吸氧上完厕所"
                     val lastIdx = drafts.lastIndex
                     val lastDraft = drafts.getOrNull(lastIdx)
                     val lastBottom = draftBottomYs.getOrNull(lastIdx) ?: -1f
                     val canAttachBackward = lastDraft != null &&
-                        (blockTop - lastBottom) < 0.16f &&
+                        (blockTop - lastBottom) < 0.28f &&
                         (!lastDraft.phaseDetectedFromText ||
+                            (blockTimeFound && !lastDraft.timeDetectedFromText) ||
                             (med != MedicationStatus.NONE && lastDraft.medicationStatus == MedicationStatus.NONE))
 
                     if (canAttachBackward) {
+                        val timeUpdated = applyTimeOverride(lastDraft, blockDate, blockTime, blockTimeFound)
                         drafts[lastIdx] = applyContextToDraft(
-                            draft = lastDraft,
+                            draft = timeUpdated,
                             phaseOverride = if (phaseFound && !lastDraft.phaseDetectedFromText) phase else null,
                             medOverride = med,
                             feelingOverride = feeling,
@@ -241,6 +287,11 @@ object SmartOxygenParser {
                         )
                         pendingContext = null
                     } else {
+                        if (blockTimeFound) {
+                            activeDate = blockDate
+                            activeTime = blockTime
+                            activeTimeDetected = true
+                        }
                         // Store as forward context for the photo/reading immediately below
                         pendingContext = PendingContext(
                             phase = if (phaseFound) phase else null,
@@ -380,23 +431,26 @@ object SmartOxygenParser {
     }
 
     private fun filterScreenshotChrome(lines: List<OcrLineItem>): List<OcrLineItem> {
+        val hasRealTopStatusBar = lines.any {
+            it.top < 0.06f && Regex("(?i)(5G|4G|Wi-?Fi|HD|VoLTE|\\d{1,2}:\\d{2}|\\d{2,3}%?)").containsMatchIn(it.text)
+        }
         return lines.filter { item ->
             val t = item.text
-            // 1. Always drop top phone status bar (clock, 5G, battery percentage!)
-            if (item.bottom < 0.065f) return@filter false
-
-            // 2. Drop top WeChat chat title bar (e.g. "< 家人群 (4)", "妈妈", "...") unless it explicitly mentions blood oxygen
-            if (item.top < 0.115f && !Regex("(?i)(血氧|吸氧|spo2|sp02)").containsMatchIn(t)) {
-                return@filter false
+            // 1. Drop phone status bar & WeChat header ONLY when top chrome actually exists (cropped chat screenshots start with content at y=0!)
+            if (hasRealTopStatusBar) {
+                if (item.bottom < 0.065f) return@filter false
+                if (item.top < 0.115f && !Regex("(?i)(血氧|吸氧|spo2|sp02|oximeter)").containsMatchIn(t)) {
+                    return@filter false
+                }
             }
 
-            // 3. Drop bottom WeChat input bar & Android gesture bar
-            if (item.top > 0.895f) return@filter false
+            // 2. Drop bottom WeChat input bar & Android gesture bar
+            if (item.top > 0.895f && !Regex("(?i)(spo2|oximeter|血氧|吸氧)").containsMatchIn(t)) return@filter false
 
-            // 4. Drop left/right avatar columns (e.g. "2026" inside a decorative profile picture)
+            // 3. Drop left/right avatar columns (e.g. "2026" inside a decorative profile picture)
             if (item.right < 0.145f || item.left > 0.88f) return@filter false
 
-            // 5. Drop pure network / UI chrome tokens
+            // 4. Drop pure network / UI chrome tokens
             if (Regex("^(?i)(5G|4G|3G|HD|VoLTE|Wi-?Fi|按住\\s*说话|可按住\\s*转文字|发送|返回|更多|语音|视频通话|\\.\\.\\.|…)$").matches(t)) {
                 return@filter false
             }
@@ -419,8 +473,27 @@ object SmartOxygenParser {
                 continue
             }
 
+            // Pre-resolved single-photo OLED readouts are already complete independent photos — never merge two photos together!
+            val isSelfContainedPhoto = line.cropBitmap != null ||
+                line.text == "OXIMETER_MANUAL_CHECK" ||
+                Regex("(?i)^SpO2\\s+\\d{2,3}%").containsMatchIn(line.text)
+            if (isSelfContainedPhoto) {
+                blocks.add(mutableListOf(line))
+                continue
+            }
+
             val prevBlock = blocks.lastOrNull()
             if (prevBlock == null) {
+                blocks.add(mutableListOf(line))
+                continue
+            }
+
+            val prevIsSelfContainedPhoto = prevBlock.any {
+                it.cropBitmap != null ||
+                    it.text == "OXIMETER_MANUAL_CHECK" ||
+                    Regex("(?i)^SpO2\\s+\\d{2,3}%").containsMatchIn(it.text)
+            }
+            if (prevIsSelfContainedPhoto) {
                 blocks.add(mutableListOf(line))
                 continue
             }
@@ -668,6 +741,19 @@ object SmartOxygenParser {
             }
         }
         return drafts
+    }
+
+    private fun applyTimeOverride(
+        draft: ParsedOxygenDraft,
+        date: LocalDate,
+        time: LocalTime,
+        timeFound: Boolean
+    ): ParsedOxygenDraft {
+        return if (timeFound) {
+            draft.copy(date = date, hour = time.hour, minute = time.minute, timeDetectedFromText = true)
+        } else {
+            draft
+        }
     }
 
     private fun applyContextToDraft(

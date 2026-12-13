@@ -238,4 +238,45 @@ class SmartOxygenParserTest {
         assertEquals(96, res.drafts[1].spo2)
         assertEquals(108, res.drafts[1].pulseBpm)
     }
+
+    @Test
+    fun parsesCroppedThreePhotoScreenshotWithRetrospectiveDualExplanation() {
+        // Mirrors the user's exact 2nd screenshot (cropped, no status bar!):
+        // Photo 1 (91/121) + Photo 2 (97/115) -> "晚上 18:00 左右前面没吸氧，后面吸氧的"
+        // Photo 3 (94/122) -> "晚上19:00没吸氧上完厕所"
+        val ocrLines = listOf(
+            OcrLineItem("SpO2 91% PR 121 bpm", 0.32f, 0.07f, 0.49f, 0.15f),
+            OcrLineItem("SpO2 97% PR 115 bpm", 0.30f, 0.35f, 0.47f, 0.43f),
+            OcrLineItem("晚上 18:00 左右前面没吸氧，后面吸氧的", 0.18f, 0.54f, 0.80f, 0.59f),
+            OcrLineItem("SpO2 94% PR 122 bpm", 0.34f, 0.65f, 0.53f, 0.73f),
+            OcrLineItem("晚上19:00没吸氧上完厕所", 0.18f, 0.88f, 0.68f, 0.91f)
+        )
+
+        val res = SmartOxygenParser.parseOcrLayout(
+            lines = ocrLines,
+            isTallScreenshot = true,
+            fallbackDate = today,
+            fallbackTime = now
+        )
+
+        assertEquals(3, res.drafts.size)
+
+        assertEquals(18, res.drafts[0].hour)
+        assertEquals(0, res.drafts[0].minute)
+        assertEquals(MeasurementPhase.PRE_OXYGEN, res.drafts[0].phase)
+        assertEquals(91, res.drafts[0].spo2)
+        assertEquals(121, res.drafts[0].pulseBpm)
+
+        assertEquals(18, res.drafts[1].hour)
+        assertEquals(0, res.drafts[1].minute)
+        assertEquals(MeasurementPhase.POST_OXYGEN, res.drafts[1].phase)
+        assertEquals(97, res.drafts[1].spo2)
+        assertEquals(115, res.drafts[1].pulseBpm)
+
+        assertEquals(19, res.drafts[2].hour)
+        assertEquals(0, res.drafts[2].minute)
+        assertEquals(MeasurementPhase.PRE_OXYGEN, res.drafts[2].phase)
+        assertEquals(94, res.drafts[2].spo2)
+        assertEquals(122, res.drafts[2].pulseBpm)
+    }
 }

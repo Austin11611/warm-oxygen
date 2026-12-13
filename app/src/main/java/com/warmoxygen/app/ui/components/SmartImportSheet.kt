@@ -562,29 +562,45 @@ private fun ParsedDraftCard(
 
         Spacer(Modifier.height(12.dp))
 
-        // Row 2: SpO2 value quick +/- stepper + detected date/time
+        // Row 2: Zoomed upright oximeter thumbnail (if from photo) + detected date/time + SpO2 stepper
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text(
-                    text = "$dateLabel ${draft.formattedTime}",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.inkPrimary
-                )
-                val timeOrigin = when {
-                    draft.matchSummary.isNotBlank() -> draft.matchSummary
-                    draft.timeDetectedFromText -> "识别自消息时间"
-                    photoTimestampUsed -> "识别自照片时间"
-                    else -> "默认当前时间"
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                draft.cropBitmap?.let { crop ->
+                    Image(
+                        bitmap = crop.asImageBitmap(),
+                        contentDescription = "已扶正放大的血氧仪屏幕",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
                 }
-                Text(
-                    text = timeOrigin,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.inkMuted
-                )
+                Column {
+                    Text(
+                        text = "$dateLabel ${draft.formattedTime}",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkPrimary
+                    )
+                    val timeOrigin = when {
+                        draft.matchSummary.isNotBlank() -> draft.matchSummary
+                        draft.timeDetectedFromText -> "识别自消息时间"
+                        photoTimestampUsed -> "识别自照片时间"
+                        else -> "默认当前时间"
+                    }
+                    Text(
+                        text = timeOrigin,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (draft.needsManualNumberCheck) colors.postOxygen else colors.inkMuted
+                    )
+                }
             }
 
             Row(

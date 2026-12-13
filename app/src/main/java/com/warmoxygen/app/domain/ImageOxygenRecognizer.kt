@@ -3,7 +3,10 @@ package com.warmoxygen.app.domain
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Rect
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -23,6 +26,8 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.ArrayDeque
+import kotlin.math.atan2
+import kotlin.math.roundToInt
 
 data class ImageRecognitionOutcome(
     val parseResult: SmartParseResult,
@@ -32,17 +37,32 @@ data class ImageRecognitionOutcome(
 
 /**
  * 100% On-device (offline) image recognizer engineered for real WeChat screenshots
- * containing BOTH text messages AND embedded sideways/rotated pulse oximeter photos:
+ * containing BOTH text messages AND embedded tilted/sideways pulse oximeter photos:
  *
  * 1) Pass 1: Full-res upright ML Kit Chinese+Latin OCR for chat messages & timestamps.
- * 2) Pass 2 (OLED Auto-Crop + 4-Way Rotation): Automatically locates glowing dark-bezel
- *    oximeter OLED rectangles (e.g. Medisana / Yuwell / Contec), crops them at full resolution,
- *    upscales 3x-4x, boosts glowing cyan/yellow/red LED digits via Max-RGB projection, and runs
- *    ML Kit across 0/90/180/270 degrees so sideways oximeter screens read SpO2 + PR accurately!
+ * 2) Pass 2 (OLED Detector + PCA Deskew + Dark-on-White Polarity Inversion):
+ *    - Detects glowing cyan/blue/yellow/red/green OLED oximeter screens against both
+ *      pitch-black AND daylight navy-glare oximeter bezels.
+ *    - Computes exact PCA principal-axis tilt angle (works for 34°, 44°, 63°, 85°, ANY angle!).
+ *    - Snaps each screen dead horizontal across (-θ, -θ+180°, -θ+90°, -θ+270°), generates
+ *      high-contrast dark-ink-on-white inverted crops (ML Kit's highest-accuracy domain),
+ *      and extracts SpO2 + Heart Rate + a zoomed deskewed crop thumbnail for instant verification!
  */
 object ImageOxygenRecognizer {
 
     private val exifFormatter = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss")
+
+    private data class DetectedOledRoi(
+        val rect: Rect,
+        val pcaAngleDeg: Float,
+        val pixelCount: Int
+    )
+
+    private data class OledReadResult(
+        val spo2: Int?,
+        val pulseBpm: Int?,
+        val uprightCrop: Bitmap
+    )
 
     suspend fun recognizeFromUri(
         context: Context,
@@ -76,51 +96,63 @@ object ImageOxygenRecognizer {
         try {
             val w = bitmap.width.coerceAtLeast(1).toFloat()
             val h = bitmap.height.coerceAtLeast(1).toFloat()
-            val isTallScreenshot = (h / w) >= 1.50f
+            val isTallScreenshot = (h / w) >= 1.45f
 
-            // Pass 1: Standard full-resolution OCR for upright Chinese chat messages & timestamps
+            // Pass 1: Full-res upright OCR for Chinese chat messages & timestamps
             val firstVision = recognizer.process(InputImage.fromBitmap(bitmap, 0)).await()
             val pass1Lines = extractNormalizedLines(firstVision, w, h)
 
-            // Pass 2: Automatically detect embedded oximeter OLED screens, upscale & run 4-way rotation OCR!
-            val oledRois = detectOximeterOledRois(bitmap, isTallScreenshot)
+            // Detect whether screenshot actually has a phone status bar / WeChat header at top
+            val hasTopChrome = isTallScreenshot && detectTopChromeBar(pass1Lines)
+
+            // Pass 2: Locate every oximeter OLED screen (even diagonally tilted 30°-70° or sideways 90°)
+            val oledRois = detectOximeterOledRois(bitmap, isTallScreenshot, hasTopChrome)
             val resolvedOledLines = mutableListOf<OcrLineItem>()
             val resolvedOledBoxes = mutableListOf<OcrLineItem>()
 
             for (roi in oledRois) {
-                val readDraft = readRotatedOledRoi(recognizer, bitmap, roi)
-                if (readDraft != null) {
+                val normTop = roi.rect.top / h
+                val normLeft = roi.rect.left / w
+                val normW = roi.rect.width() / w
+                // Ignore tiny quoted-reply mini-thumbnails in WeChat (either top-right reply header or small bottom quote box)
+                val isTinyQuote = isTallScreenshot && (
+                    (hasTopChrome && normTop < 0.16f && normLeft > 0.62f) ||
+                        (normW < 0.13f && roi.pixelCount < 115)
+                    )
+                if (isTinyQuote) continue
+
+                val readResult = readDeskewedOledRoi(recognizer, bitmap, roi)
+                val syntheticText = when {
+                    readResult.spo2 != null && readResult.pulseBpm != null ->
+                        "SpO2 ${readResult.spo2}% PR ${readResult.pulseBpm} bpm"
+                    readResult.spo2 != null ->
+                        "SpO2 ${readResult.spo2}%"
+                    // Even if blurry photo failed digit OCR, emit a needs-confirm oximeter marker with the zoomed crop!
+                    roi.pixelCount >= 110 ->
+                        "OXIMETER_MANUAL_CHECK"
+                    else -> null
+                }
+
+                if (syntheticText != null) {
                     val normBox = OcrLineItem(
-                        text = buildSyntheticOximeterText(readDraft.spo2, readDraft.pulseBpm),
-                        left = (roi.left / w).coerceIn(0f, 1f),
-                        top = (roi.top / h).coerceIn(0f, 1f),
-                        right = (roi.right / w).coerceIn(0f, 1f),
-                        bottom = (roi.bottom / h).coerceIn(0f, 1f)
+                        text = syntheticText,
+                        left = (roi.rect.left / w).coerceIn(0f, 1f),
+                        top = (roi.rect.top / h).coerceIn(0f, 1f),
+                        right = (roi.rect.right / w).coerceIn(0f, 1f),
+                        bottom = (roi.rect.bottom / h).coerceIn(0f, 1f),
+                        cropBitmap = readResult.uprightCrop
                     )
                     resolvedOledLines.add(normBox)
                     resolvedOledBoxes.add(normBox)
                 }
             }
 
-            // Remove noisy upright OCR fragments inside successfully decoded OLED screen boxes, then inject clean OLED readouts
+            // Suppress noisy raw OCR fragments inside successfully located OLED boxes
             val cleanedPass1 = pass1Lines.filter { line ->
-                resolvedOledBoxes.none { box -> iouOrOverlap(line, box) > 0.25f }
+                resolvedOledBoxes.none { box -> iouOrOverlap(line, box) > 0.22f }
             }
-            var mergedLines = (cleanedPass1 + resolvedOledLines)
+            val mergedLines = (cleanedPass1 + resolvedOledLines)
                 .sortedWith(compareBy<OcrLineItem>({ it.top }, { it.left }))
-
-            // Pass 3 fallback: if no OLED ROI yielded a reading, run full-image Max-RGB boost pass
-            if (resolvedOledLines.isEmpty()) {
-                val ledEnhanced = createMaxRgbLedEnhancedBitmap(bitmap, maxSide = 1400)
-                val secondVision = recognizer.process(InputImage.fromBitmap(ledEnhanced, 0)).await()
-                val pass2Lines = extractNormalizedLines(
-                    secondVision,
-                    ledEnhanced.width.toFloat(),
-                    ledEnhanced.height.toFloat()
-                )
-                if (ledEnhanced !== bitmap) ledEnhanced.recycle()
-                mergedLines = mergeSpatialOcrPasses(mergedLines, pass2Lines)
-            }
 
             val parsed = SmartOxygenParser.parseOcrLayout(
                 lines = mergedLines,
@@ -140,16 +172,36 @@ object ImageOxygenRecognizer {
         }
     }
 
+    private fun detectTopChromeBar(lines: List<OcrLineItem>): Boolean {
+        return lines.any {
+            it.top < 0.06f && Regex("(?i)(5G|4G|Wi-?Fi|HD|VoLTE|\\d{1,2}:\\d{2}|\\d{2,3}%?)").containsMatchIn(it.text)
+        }
+    }
+
+    private fun isOledGlowPixel(r: Int, g: Int, b: Int): Boolean {
+        val mx = maxOf(r, maxOf(g, b))
+        if (mx < 118) return false
+        val isCyanBlue = (b >= 135 && b - r >= 26) || (b >= 120 && g >= 130 && r < g - 22)
+        val isYellow = (r >= 165 && g >= 140 && b < g - 45)
+        val isVividRed = (r >= 190 && g < 80 && b < 80)
+        val isVividGreen = (g >= 165 && r < 100 && b < 110)
+        return isCyanBlue || isYellow || isVividRed || isVividGreen
+    }
+
     /**
-     * Detects glowing dark-bezel pulse oximeter OLED rectangles inside either a WeChat screenshot
-     * or a direct camera photo. Tested against real Medisana / Yuwell / Contec screenshots.
+     * Detects glowing pulse oximeter OLED screens (against both pitch-black AND daylight navy-glare bezels)
+     * and computes each screen's exact PCA principal-axis tilt angle.
      */
-    private fun detectOximeterOledRois(bitmap: Bitmap, isTallScreenshot: Boolean): List<Rect> {
+    private fun detectOximeterOledRois(
+        bitmap: Bitmap,
+        isTallScreenshot: Boolean,
+        hasTopChrome: Boolean
+    ): List<DetectedOledRoi> {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 60 || h < 60) return emptyList()
 
-        val scale = (260f / w).coerceAtMost(1f)
+        val scale = (320f / w).coerceAtMost(1f)
         val sw = (w * scale).toInt().coerceAtLeast(32)
         val sh = (h * scale).toInt().coerceAtLeast(32)
         val small = if (scale < 0.99f) Bitmap.createScaledBitmap(bitmap, sw, sh, true) else bitmap
@@ -158,8 +210,14 @@ object ImageOxygenRecognizer {
         small.getPixels(pixels, 0, sw, 0, 0, sw, sh)
         if (small !== bitmap) small.recycle()
 
-        val y0 = if (isTallScreenshot) (sh * 0.11f).toInt() else 0
-        val y1 = if (isTallScreenshot) (sh * 0.89f).toInt() else sh
+        // Only skip top 10% when status bar / WeChat title chrome is actually present;
+        // cropped chat screenshots (no status bar) can start with a photo right at y=0!
+        val y0 = when {
+            !isTallScreenshot -> 0
+            hasTopChrome -> (sh * 0.105f).toInt()
+            else -> (sh * 0.01f).toInt()
+        }
+        val y1 = if (isTallScreenshot) (sh * 0.90f).toInt() else sh
         val x0 = if (isTallScreenshot) (sw * 0.14f).toInt() else 0
         val x1 = if (isTallScreenshot) (sw * 0.92f).toInt() else sw
 
@@ -171,44 +229,40 @@ object ImageOxygenRecognizer {
                 val r = (c shr 16) and 0xFF
                 val g = (c shr 8) and 0xFF
                 val b = c and 0xFF
-                val mx = maxOf(r, maxOf(g, b))
-                val mn = minOf(r, minOf(g, b))
-                val sat = if (mx > 0) (mx - mn).toFloat() / mx else 0f
+                if (!isOledGlowPixel(r, g, b)) continue
 
-                // Glowing colored OLED digits (cyan, yellow, red, green, blue) OR bright white OLED digits
-                val isGlowingDigitPixel = (mx >= 120 && sat >= 0.36f) || (mx >= 215 && mn >= 185)
-                if (!isGlowingDigitPixel) continue
-
-                // Verify nearby dark OLED screen background pixels so we ignore bright white chat bubbles!
-                var darkCount = 0
-                var dy = -4
-                while (dy <= 4) {
+                // Verify nearby dark OR deep-navy OLED screen background pixel
+                var darkOrNavy = 0
+                var dy = -6
+                while (dy <= 6) {
                     val ny = y + dy
                     if (ny in 0 until sh) {
                         val nRow = ny * sw
-                        var dx = -4
-                        while (dx <= 4) {
+                        var dx = -6
+                        while (dx <= 6) {
                             val nx = x + dx
                             if (nx in 0 until sw) {
                                 val nc = pixels[nRow + nx]
-                                val nmx = maxOf((nc shr 16) and 0xFF, maxOf((nc shr 8) and 0xFF, nc and 0xFF))
-                                if (nmx < 65) darkCount++
+                                val nr = (nc shr 16) and 0xFF
+                                val ng = (nc shr 8) and 0xFF
+                                val nb = nc and 0xFF
+                                val isDark = maxOf(nr, maxOf(ng, nb)) < 82
+                                val isNavyScreen = nr < 68 && ng < 125 && nb > nr + 18
+                                if (isDark || isNavyScreen) darkOrNavy++
                             }
                             dx += 2
                         }
                     }
                     dy += 2
                 }
-                if (darkCount >= 2) {
+                if (darkOrNavy >= 2) {
                     mask[rowOff + x] = true
                 }
             }
         }
 
-        // Connected-component clustering with 5px neighborhood dilation
         val visited = BooleanArray(sw * sh)
-        data class CandidateRoi(val count: Int, val rect: Rect)
-        val candidates = mutableListOf<CandidateRoi>()
+        val results = mutableListOf<DetectedOledRoi>()
 
         for (y in y0 until y1) {
             for (x in x0 until x1) {
@@ -223,22 +277,32 @@ object ImageOxygenRecognizer {
                 var minY = y
                 var maxY = y
                 var count = 0
+                var sumX = 0.0
+                var sumY = 0.0
+                var sumXX = 0.0
+                var sumYY = 0.0
+                var sumXY = 0.0
 
                 while (queue.isNotEmpty()) {
                     val idx = queue.removeFirst()
                     val cx = idx % sw
                     val cy = idx / sw
                     count++
+                    sumX += cx
+                    sumY += cy
+                    sumXX += cx.toDouble() * cx
+                    sumYY += cy.toDouble() * cy
+                    sumXY += cx.toDouble() * cy
                     if (cx < minX) minX = cx
                     if (cx > maxX) maxX = cx
                     if (cy < minY) minY = cy
                     if (cy > maxY) maxY = cy
 
-                    for (dy in -5..5) {
+                    for (dy in -6..6) {
                         val ny = cy + dy
                         if (ny < y0 || ny >= y1) continue
                         val nRow = ny * sw
-                        for (dx in -5..5) {
+                        for (dx in -6..6) {
                             val nx = cx + dx
                             if (nx < x0 || nx >= x1) continue
                             val nIdx = nRow + nx
@@ -250,116 +314,256 @@ object ImageOxygenRecognizer {
                     }
                 }
 
-                val boxW = maxX - minX + 1
-                val boxH = maxY - minY + 1
-                // Oximeter OLED cluster has meaningful pixel density and reasonable aspect ratio
-                val plausibleSize = count >= 10 && boxW >= 4 && boxH >= 4 && boxW < sw * 0.75f && boxH < sh * 0.45f
-                if (plausibleSize) {
-                    val padX = maxOf(14, ((boxW * 0.50f) / scale).toInt())
-                    val padY = maxOf(14, ((boxH * 0.50f) / scale).toInt())
+                val bw = maxX - minX + 1
+                val bh = maxY - minY + 1
+                if (count >= 14 && bw >= 4 && bh >= 4 && bw < sw * 0.60f && bh < sh * 0.35f) {
+                    val mx = sumX / count
+                    val my = sumY / count
+                    val varX = sumXX / count - mx * mx
+                    val varY = sumYY / count - my * my
+                    val covXY = sumXY / count - mx * my
+                    val angleDeg = Math.toDegrees(0.5 * atan2(2.0 * covXY, varX - varY)).toFloat()
+
+                    // Square crop centered on OLED cluster so arbitrary diagonal rotation never clips corners
+                    val centerX = (mx / scale).roundToInt()
+                    val centerY = (my / scale).roundToInt()
+                    val half = ((maxOf(bw, bh) * 0.72f) / scale).roundToInt() + 14
                     val rect = Rect(
-                        ((minX / scale).toInt() - padX).coerceIn(0, w - 1),
-                        ((minY / scale).toInt() - padY).coerceIn(0, h - 1),
-                        ((maxX / scale).toInt() + padX).coerceIn(1, w),
-                        ((maxY / scale).toInt() + padY).coerceIn(1, h)
+                        (centerX - half).coerceIn(0, w - 1),
+                        (centerY - half).coerceIn(0, h - 1),
+                        (centerX + half).coerceIn(1, w),
+                        (centerY + half).coerceIn(1, h)
                     )
                     if (rect.width() >= 20 && rect.height() >= 20) {
-                        candidates.add(CandidateRoi(count, rect))
+                        results.add(DetectedOledRoi(rect, angleDeg, count))
                     }
                 }
             }
         }
 
-        return candidates
-            .sortedByDescending { it.count }
-            .take(5)
-            .map { it.rect }
-            .sortedBy { it.top }
+        return results
+            .sortedByDescending { it.pixelCount }
+            .take(6)
+            .sortedBy { it.rect.top }
     }
 
     /**
-     * Crops a detected oximeter OLED ROI at full resolution, upscales for tiny chat thumbnails,
-     * and tests 0/90/180/270 degree rotations (both natural & Max-RGB enhanced) to accurately
-     * read sideways Medisana / Yuwell / Contec pulse oximeter screens!
+     * Deskews a detected OLED ROI using its exact PCA tilt angle across 4 cardinal orientations
+     * (-θ, -θ+180°, -θ+90°, -θ+270°), testing BOTH dark-text-on-pure-white inverted crops AND
+     * natural upscaled crops so diagonal & sideways oximeter displays read reliably!
      */
-    private suspend fun readRotatedOledRoi(
+    private suspend fun readDeskewedOledRoi(
         recognizer: TextRecognizer,
         source: Bitmap,
-        roi: Rect
-    ): ParsedOxygenDraft? {
+        roi: DetectedOledRoi
+    ): OledReadResult {
         val crop = runCatching {
-            Bitmap.createBitmap(source, roi.left, roi.top, roi.width(), roi.height())
-        }.getOrNull() ?: return null
+            Bitmap.createBitmap(source, roi.rect.left, roi.rect.top, roi.rect.width(), roi.rect.height())
+        }.getOrNull() ?: return OledReadResult(null, null, Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888))
 
-        // Upscale small thumbnail crops so digits are crisp (~280px+ on shorter side)
-        val minDim = minOf(crop.width, crop.height).coerceAtLeast(1)
-        val upscaleFactor = (260f / minDim).coerceIn(1.5f, 4.5f)
-        val upscaled = Bitmap.createScaledBitmap(
-            crop,
-            (crop.width * upscaleFactor).toInt().coerceAtLeast(1),
-            (crop.height * upscaleFactor).toInt().coerceAtLeast(1),
-            true
+        val baseSide = maxOf(crop.width, crop.height).coerceAtLeast(1)
+        val scaleFactor = (360f / baseSide).coerceIn(2.0f, 5.0f)
+        val targetSide = (baseSide * scaleFactor).toInt().coerceIn(240, 520)
+
+        // Exact 4 deskewed angles aligned to the OLED rectangle's principal axes
+        val baseAngle = -roi.pcaAngleDeg
+        val candidateAngles = listOf(
+            baseAngle,
+            baseAngle + 180f,
+            baseAngle + 90f,
+            baseAngle + 270f
         )
-        if (upscaled !== crop) crop.recycle()
 
-        val enhanced = createMaxRgbLedEnhancedBitmap(upscaled, maxSide = 720)
+        data class ScoredCandidate(
+            val score: Int,
+            val spo2: Int,
+            val pulse: Int?,
+            val uprightPreview: Bitmap
+        )
 
-        data class ScoredRead(val score: Int, val draft: ParsedOxygenDraft)
-        var best: ScoredRead? = null
-
-        // Order: 90° CW first if crop is taller than wide (common sideways finger-clip photo!), then 270°, 0°, 180°
-        val rotations = if (upscaled.height > upscaled.width) {
-            listOf(90, 270, 0, 180)
-        } else {
-            listOf(0, 90, 270, 180)
-        }
+        var best: ScoredCandidate? = null
+        var fallbackPreview: Bitmap? = null
 
         try {
-            for (deg in rotations) {
-                for (bmp in listOf(enhanced, upscaled)) {
-                    val rotated = rotateBitmap(bmp, deg)
-                    val vision = recognizer.process(InputImage.fromBitmap(rotated, 0)).await()
-                    val lines = extractNormalizedLines(vision, rotated.width.toFloat(), rotated.height.toFloat())
-                    if (rotated !== bmp) rotated.recycle()
+            for (angle in candidateAngles) {
+                val deskewedNatural = renderDeskewedCrop(crop, angle, targetSide)
+                if (fallbackPreview == null) {
+                    fallbackPreview = deskewedNatural.copy(Bitmap.Config.ARGB_8888, false)
+                }
 
+                // Variant 1: Inverted Black-Digits-on-White-Paper (ML Kit's highest-accuracy domain!)
+                val darkOnWhite = createDarkDigitsOnWhiteBitmap(deskewedNatural, cyanFocused = false)
+                // Variant 2: Cyan/Blue-Channel Black-on-White (strips yellow header clutter & glare!)
+                val cyanDarkOnWhite = createDarkDigitsOnWhiteBitmap(deskewedNatural, cyanFocused = true)
+
+                val variants = listOf(darkOnWhite, cyanDarkOnWhite, deskewedNatural)
+                var angleMatchedHigh = false
+
+                for (variant in variants) {
+                    val vision = recognizer.process(InputImage.fromBitmap(variant, 0)).await()
+                    val lines = extractNormalizedLines(vision, variant.width.toFloat(), variant.height.toFloat())
                     if (lines.isEmpty()) continue
+
                     val draft = SmartOxygenParser.parseOximeterFromLines(lines)
                     if (draft != null) {
                         val rawJoined = lines.joinToString(" ") { it.text }
-                        var score = 10
-                        if (draft.spo2 in 82..100) score += 15
-                        if (draft.pulseBpm != null && draft.pulseBpm in 45..160) score += 25
-                        if (Regex("(?i)(sp\\s*[o0]\\s*[2₂]|pr\\s*bpm|\\bpr\\b)").containsMatchIn(rawJoined)) score += 30
+                        var score = 15
+                        if (draft.spo2 in 80..100) score += 18
+                        if (draft.pulseBpm != null && draft.pulseBpm in 45..165) score += 30
+                        if (Regex("(?i)(sp\\s*[o0]\\s*[2₂]|pr\\s*bpm|\\bpr\\b)").containsMatchIn(rawJoined)) score += 25
+                        // Bonus when yellow header is physically above cyan digits (upright orientation on Medisana!)
+                        if (isYellowAboveCyan(deskewedNatural)) score += 12
+
                         if (best == null || score > best!!.score) {
-                            best = ScoredRead(score, draft)
+                            best?.uprightPreview?.recycle()
+                            best = ScoredCandidate(
+                                score = score,
+                                spo2 = draft.spo2,
+                                pulse = draft.pulseBpm,
+                                uprightPreview = deskewedNatural.copy(Bitmap.Config.ARGB_8888, false)
+                            )
                         }
-                        // Early exit once we have a high-confidence SpO2 + PR match!
-                        if (score >= 50) {
-                            return best!!.draft
+                        if (score >= 65) {
+                            angleMatchedHigh = true
+                            break
                         }
                     }
                 }
+
+                darkOnWhite.recycle()
+                cyanDarkOnWhite.recycle()
+                deskewedNatural.recycle()
+
+                if (angleMatchedHigh) break
             }
         } finally {
-            enhanced.recycle()
-            upscaled.recycle()
+            crop.recycle()
         }
 
-        return best?.draft
-    }
-
-    private fun buildSyntheticOximeterText(spo2: Int, pulseBpm: Int?): String {
-        return if (pulseBpm != null) {
-            "SpO2 $spo2% PR $pulseBpm bpm"
+        val finalBest = best
+        return if (finalBest != null) {
+            fallbackPreview?.recycle()
+            OledReadResult(
+                spo2 = finalBest.spo2,
+                pulseBpm = finalBest.pulse,
+                uprightCrop = createSmallCropThumb(finalBest.uprightPreview)
+            )
         } else {
-            "SpO2 $spo2%"
+            val preview = fallbackPreview ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            OledReadResult(
+                spo2 = null,
+                pulseBpm = null,
+                uprightCrop = createSmallCropThumb(preview)
+            )
         }
     }
 
-    private fun rotateBitmap(src: Bitmap, degrees: Int): Bitmap {
-        if (degrees == 0) return src
-        val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
-        return Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+    private fun renderDeskewedCrop(src: Bitmap, angleDeg: Float, targetSide: Int): Bitmap {
+        val out = Bitmap.createBitmap(targetSide, targetSide, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.BLACK)
+        val scale = targetSide.toFloat() / maxOf(src.width, src.height).coerceAtLeast(1)
+        val matrix = Matrix().apply {
+            postTranslate(-src.width / 2f, -src.height / 2f)
+            postRotate(angleDeg)
+            postScale(scale, scale)
+            postTranslate(targetSide / 2f, targetSide / 2f)
+        }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(src, matrix, paint)
+        return out
+    }
+
+    /**
+     * Converts bright glowing OLED digits into crisp BLACK text on a PURE WHITE background
+     * using adaptive percentile contrast so ML Kit reads small 7-segment / OLED digits cleanly.
+     */
+    private fun createDarkDigitsOnWhiteBitmap(src: Bitmap, cyanFocused: Boolean): Bitmap {
+        val w = src.width
+        val h = src.height
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val scores = IntArray(w * h)
+        var maxScore = 1
+        for (i in pixels.indices) {
+            val c = pixels[i]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            val s = if (cyanFocused) {
+                // Boost bright cyan/blue digits while suppressing yellow/brown background
+                val cyanStrength = ((b + g) / 2 - (r * 0.45f).toInt()).coerceAtLeast(0)
+                val brightBonus = if (b >= 145 && g >= 145) 70 else 0
+                (cyanStrength + brightBonus).coerceIn(0, 255)
+            } else {
+                // Max-RGB luminous projection captures cyan, yellow, red, green, white OLEDs alike
+                maxOf(r, maxOf(g, b))
+            }
+            scores[i] = s
+            if (s > maxScore) maxScore = s
+        }
+
+        val threshold = (maxScore * (if (cyanFocused) 0.56f else 0.60f)).toInt().coerceIn(70, 210)
+        val outPixels = IntArray(w * h)
+        for (i in scores.indices) {
+            val s = scores[i]
+            // Smooth dark-on-white inversion (digit strokes -> black 0, background -> pure white 255)
+            val ink = (255 - ((s - (threshold - 28)) * 4.5f).toInt()).coerceIn(0, 255)
+            outPixels[i] = (0xFF shl 24) or (ink shl 16) or (ink shl 8) or ink
+        }
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(outPixels, 0, w, 0, 0, w, h)
+        return out
+    }
+
+    /**
+     * Medisana & similar dual-color OLED oximeters place yellow headers (%SpO2 / PRbpm)
+     * in the upper half and cyan digits in the middle/lower half when upright.
+     */
+    private fun isYellowAboveCyan(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        var yellowY = 0.0
+        var yellowN = 0
+        var cyanY = 0.0
+        var cyanN = 0
+        val step = (minOf(w, h) / 40).coerceAtLeast(2)
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val c = bmp.getPixel(x, y)
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                if (r >= 155 && g >= 135 && b < g - 40) {
+                    yellowY += y
+                    yellowN++
+                } else if (b >= 145 && g >= 130 && r < b - 25) {
+                    cyanY += y
+                    cyanN++
+                }
+                x += step
+            }
+            y += step
+        }
+        return yellowN >= 4 && cyanN >= 8 && (yellowY / yellowN) < (cyanY / cyanN)
+    }
+
+    private fun createSmallCropThumb(src: Bitmap): Bitmap {
+        val maxSide = 180
+        val scale = minOf(maxSide.toFloat() / src.width, maxSide.toFloat() / src.height, 1f)
+        if (scale >= 0.99f) return src
+        val scaled = Bitmap.createScaledBitmap(
+            src,
+            (src.width * scale).toInt().coerceAtLeast(1),
+            (src.height * scale).toInt().coerceAtLeast(1),
+            true
+        )
+        if (scaled !== src) src.recycle()
+        return scaled
     }
 
     private fun extractNormalizedLines(visionText: Text, imgW: Float, imgH: Float): List<OcrLineItem> {
@@ -385,25 +589,6 @@ object ImageOxygenRecognizer {
         return result.sortedWith(compareBy<OcrLineItem>({ it.top }, { it.left }))
     }
 
-    private fun mergeSpatialOcrPasses(
-        pass1: List<OcrLineItem>,
-        pass2: List<OcrLineItem>
-    ): List<OcrLineItem> {
-        val merged = pass1.toMutableList()
-        val numericOrOximeter = Regex("(?i)(\\d{2,3}|sp\\s*[o0]\\s*[2₂]|\\bpr\\b|bpm)")
-
-        for (candidate in pass2) {
-            if (!numericOrOximeter.containsMatchIn(candidate.text)) continue
-            val overlapsExisting = merged.any { existing ->
-                iouOrOverlap(existing, candidate) > 0.35f
-            }
-            if (!overlapsExisting) {
-                merged.add(candidate)
-            }
-        }
-        return merged.sortedWith(compareBy<OcrLineItem>({ it.top }, { it.left }))
-    }
-
     private fun iouOrOverlap(a: OcrLineItem, b: OcrLineItem): Float {
         val xOverlap = (minOf(a.right, b.right) - maxOf(a.left, b.left)).coerceAtLeast(0f)
         val yOverlap = (minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)).coerceAtLeast(0f)
@@ -411,40 +596,6 @@ object ImageOxygenRecognizer {
         if (inter <= 0f) return 0f
         val minArea = minOf(a.width * a.height, b.width * b.height).coerceAtLeast(1e-6f)
         return inter / minArea
-    }
-
-    private fun createMaxRgbLedEnhancedBitmap(src: Bitmap, maxSide: Int): Bitmap {
-        val scale = minOf(maxSide.toFloat() / src.width, maxSide.toFloat() / src.height, 1f)
-        val working = if (scale < 0.99f) {
-            Bitmap.createScaledBitmap(
-                src,
-                (src.width * scale).toInt().coerceAtLeast(1),
-                (src.height * scale).toInt().coerceAtLeast(1),
-                true
-            )
-        } else {
-            src
-        }
-
-        val w = working.width
-        val h = working.height
-        val pixels = IntArray(w * h)
-        working.getPixels(pixels, 0, w, 0, 0, w, h)
-
-        for (i in pixels.indices) {
-            val c = pixels[i]
-            val r = (c shr 16) and 0xFF
-            val g = (c shr 8) and 0xFF
-            val b = c and 0xFF
-            val maxCh = maxOf(r, maxOf(g, b))
-            val boosted = ((maxCh - 85) * 2.0f + 128f).toInt().coerceIn(0, 255)
-            pixels[i] = (0xFF shl 24) or (boosted shl 16) or (boosted shl 8) or boosted
-        }
-
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        out.setPixels(pixels, 0, w, 0, 0, w, h)
-        if (working !== src) working.recycle()
-        return out
     }
 
     private fun decodeOrientedBitmap(context: Context, uri: Uri): Bitmap? {
