@@ -2,6 +2,7 @@ package com.warmoxygen.app.ui
 
 import android.app.Activity
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.warmoxygen.app.data.MeasurementPhase
 import com.warmoxygen.app.data.OxygenRecord
+import com.warmoxygen.app.domain.ChartReportExporter
 import com.warmoxygen.app.domain.ParsedOxygenDraft
 import com.warmoxygen.app.ui.adaptive.AdaptivePosture
 import com.warmoxygen.app.ui.adaptive.FoldableLayoutState
@@ -78,6 +81,7 @@ import com.warmoxygen.app.viewmodel.OxygenUiState
 import com.warmoxygen.app.viewmodel.OxygenViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 enum class WarmDestination(
     val label: String,
@@ -103,12 +107,14 @@ fun WarmOxygenApp(
     WarmOxygenTheme(darkTheme = isDark) {
         val layoutState = rememberFoldableLayoutState(activity)
         val context = LocalContext.current
+        val scope = rememberCoroutineScope()
 
         var currentTab by rememberSaveable { mutableStateOf(WarmDestination.TODAY) }
         var showRecordSheet by remember { mutableStateOf(false) }
         var initialPhase by remember { mutableStateOf(MeasurementPhase.PRE_OXYGEN) }
         var editingRecord by remember { mutableStateOf<OxygenRecord?>(null) }
         var prefillDraft by remember { mutableStateOf<ParsedOxygenDraft?>(null) }
+        var autoExpandPulse by remember { mutableStateOf(false) }
 
         var showSmartImportSheet by remember { mutableStateOf(false) }
         var activeSharePayload by remember { mutableStateOf<SharedImportPayload?>(null) }
@@ -125,12 +131,14 @@ fun WarmOxygenApp(
         val openRecordPre = {
             editingRecord = null
             prefillDraft = null
+            autoExpandPulse = false
             initialPhase = MeasurementPhase.PRE_OXYGEN
             showRecordSheet = true
         }
         val openRecordPost = {
             editingRecord = null
             prefillDraft = null
+            autoExpandPulse = false
             initialPhase = MeasurementPhase.POST_OXYGEN
             showRecordSheet = true
         }
@@ -141,8 +149,46 @@ fun WarmOxygenApp(
         val openEditRecord: (OxygenRecord) -> Unit = { record ->
             editingRecord = record
             prefillDraft = null
+            autoExpandPulse = false
             initialPhase = record.resolvedPhase()
             showRecordSheet = true
+        }
+        val openBackfillPulse: (OxygenRecord) -> Unit = { record ->
+            editingRecord = record
+            prefillDraft = null
+            autoExpandPulse = true
+            initialPhase = record.resolvedPhase()
+            showRecordSheet = true
+        }
+
+        val shareCurvesImage = {
+            scope.launch {
+                val ok = ChartReportExporter.shareCurvesImage(
+                    context = context,
+                    summaries = uiState.curveSummaries,
+                    rangeLabel = uiState.curveRange.label
+                )
+                if (!ok) {
+                    Toast.makeText(context, "导出趋势图失败，请重试", Toast.LENGTH_SHORT).show()
+                }
+            }
+            Unit
+        }
+
+        val saveCurvesImage = {
+            scope.launch {
+                val ok = ChartReportExporter.saveCurvesImageToGallery(
+                    context = context,
+                    summaries = uiState.curveSummaries,
+                    rangeLabel = uiState.curveRange.label
+                )
+                Toast.makeText(
+                    context,
+                    if (ok) "趋势图已保存到相册「暖氧手记」，可在微信直接发给家人" else "保存失败，请重试",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            Unit
         }
 
         val shareSummary = {
@@ -168,12 +214,15 @@ fun WarmOxygenApp(
                     onRecordPost = openRecordPost,
                     onSmartImport = openSmartImport,
                     onEditRecord = openEditRecord,
+                    onQuickBackfillPulse = openBackfillPulse,
                     onDeleteRecord = viewModel::deleteRecord,
                     onClearSample = viewModel::clearSampleData,
                     onSelectRange = viewModel::setCurveRange,
                     onSelectMetric = viewModel::setCurveMetric,
                     onSelectGroup = viewModel::selectFiveDayGroup,
                     onSelectComparisonMode = viewModel::setComparisonMode,
+                    onShareCurvesImage = shareCurvesImage,
+                    onSaveCurvesImage = saveCurvesImage,
                     onShareToDoctor = shareSummary
                 )
             }
@@ -190,12 +239,15 @@ fun WarmOxygenApp(
                     onRecordPost = openRecordPost,
                     onSmartImport = openSmartImport,
                     onEditRecord = openEditRecord,
+                    onQuickBackfillPulse = openBackfillPulse,
                     onDeleteRecord = viewModel::deleteRecord,
                     onClearSample = viewModel::clearSampleData,
                     onSelectRange = viewModel::setCurveRange,
                     onSelectMetric = viewModel::setCurveMetric,
                     onSelectGroup = viewModel::selectFiveDayGroup,
                     onSelectComparisonMode = viewModel::setComparisonMode,
+                    onShareCurvesImage = shareCurvesImage,
+                    onSaveCurvesImage = saveCurvesImage,
                     onShareToDoctor = shareSummary
                 )
             }
@@ -238,10 +290,12 @@ fun WarmOxygenApp(
                 initialPhase = initialPhase,
                 editingRecord = editingRecord,
                 prefillDraft = prefillDraft,
+                autoExpandPulse = autoExpandPulse,
                 onDismiss = {
                     showRecordSheet = false
                     editingRecord = null
                     prefillDraft = null
+                    autoExpandPulse = false
                 },
                 onSave = { date, hour, minute, phase, spo2, pulseBpm, medStatus, feeling, note, editing ->
                     viewModel.saveMeasurement(
@@ -259,6 +313,7 @@ fun WarmOxygenApp(
                     showRecordSheet = false
                     editingRecord = null
                     prefillDraft = null
+                    autoExpandPulse = false
                 }
             )
         }
@@ -277,12 +332,15 @@ private fun CompactSlabAndCoverScaffold(
     onRecordPost: () -> Unit,
     onSmartImport: () -> Unit,
     onEditRecord: (OxygenRecord) -> Unit,
+    onQuickBackfillPulse: (OxygenRecord) -> Unit,
     onDeleteRecord: (OxygenRecord) -> Unit,
     onClearSample: () -> Unit,
     onSelectRange: (com.warmoxygen.app.domain.CurveRange) -> Unit,
     onSelectMetric: (com.warmoxygen.app.domain.CurveMetric) -> Unit,
     onSelectGroup: (Int) -> Unit,
     onSelectComparisonMode: (com.warmoxygen.app.viewmodel.ComparisonMode) -> Unit,
+    onShareCurvesImage: () -> Unit,
+    onSaveCurvesImage: () -> Unit,
     onShareToDoctor: () -> Unit
 ) {
     val colors = WarmTheme.colors
@@ -390,7 +448,9 @@ private fun CompactSlabAndCoverScaffold(
                             selectedRange = uiState.curveRange,
                             selectedMetric = uiState.curveMetric,
                             onSelectRange = onSelectRange,
-                            onSelectMetric = onSelectMetric
+                            onSelectMetric = onSelectMetric,
+                            onShareCurvesImage = onShareCurvesImage,
+                            onSaveCurvesImage = onSaveCurvesImage
                         )
                     }
                     item {
@@ -411,7 +471,9 @@ private fun CompactSlabAndCoverScaffold(
                             selectedRange = uiState.curveRange,
                             selectedMetric = uiState.curveMetric,
                             onSelectRange = onSelectRange,
-                            onSelectMetric = onSelectMetric
+                            onSelectMetric = onSelectMetric,
+                            onShareCurvesImage = onShareCurvesImage,
+                            onSaveCurvesImage = onSaveCurvesImage
                         )
                     }
                     item {
@@ -454,12 +516,15 @@ private fun UnfoldedZFoldDualPaneScaffold(
     onRecordPost: () -> Unit,
     onSmartImport: () -> Unit,
     onEditRecord: (OxygenRecord) -> Unit,
+    onQuickBackfillPulse: (OxygenRecord) -> Unit,
     onDeleteRecord: (OxygenRecord) -> Unit,
     onClearSample: () -> Unit,
     onSelectRange: (com.warmoxygen.app.domain.CurveRange) -> Unit,
     onSelectMetric: (com.warmoxygen.app.domain.CurveMetric) -> Unit,
     onSelectGroup: (Int) -> Unit,
     onSelectComparisonMode: (com.warmoxygen.app.viewmodel.ComparisonMode) -> Unit,
+    onShareCurvesImage: () -> Unit,
+    onSaveCurvesImage: () -> Unit,
     onShareToDoctor: () -> Unit
 ) {
     val colors = WarmTheme.colors
@@ -559,6 +624,7 @@ private fun UnfoldedZFoldDualPaneScaffold(
                             HistoryListSection(
                                 groups = uiState.fiveDayGroups,
                                 onEditRecord = onEditRecord,
+                                onQuickBackfillPulse = onQuickBackfillPulse,
                                 onDeleteRecord = onDeleteRecord,
                                 onShareToDoctor = onShareToDoctor
                             )
@@ -578,6 +644,7 @@ private fun UnfoldedZFoldDualPaneScaffold(
                             HistoryListSection(
                                 groups = uiState.fiveDayGroups.takeLast(1),
                                 onEditRecord = onEditRecord,
+                                onQuickBackfillPulse = onQuickBackfillPulse,
                                 onDeleteRecord = onDeleteRecord,
                                 onShareToDoctor = onShareToDoctor
                             )
@@ -600,7 +667,9 @@ private fun UnfoldedZFoldDualPaneScaffold(
                             selectedRange = uiState.curveRange,
                             selectedMetric = uiState.curveMetric,
                             onSelectRange = onSelectRange,
-                            onSelectMetric = onSelectMetric
+                            onSelectMetric = onSelectMetric,
+                            onShareCurvesImage = onShareCurvesImage,
+                            onSaveCurvesImage = onSaveCurvesImage
                         )
                     }
                     item {

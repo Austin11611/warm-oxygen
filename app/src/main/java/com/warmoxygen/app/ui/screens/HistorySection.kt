@@ -52,6 +52,7 @@ import java.util.Locale
 fun HistoryListSection(
     groups: List<FiveDayGroup>,
     onEditRecord: (OxygenRecord) -> Unit,
+    onQuickBackfillPulse: (OxygenRecord) -> Unit = onEditRecord,
     onDeleteRecord: (OxygenRecord) -> Unit,
     onShareToDoctor: () -> Unit,
     modifier: Modifier = Modifier
@@ -278,7 +279,8 @@ fun HistoryListSection(
                                         )
                                     }
 
-                                    rec.pulseBpm?.let { bpm ->
+                                    val bpm = rec.pulseBpm
+                                    if (bpm != null) {
                                         Row(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(10.dp))
@@ -297,6 +299,20 @@ fun HistoryListSection(
                                                 text = "$bpm 次/分",
                                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                                 color = colors.attention
+                                            )
+                                        }
+                                    } else {
+                                        Surface(
+                                            onClick = { onQuickBackfillPulse(rec) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = colors.attentionSoft.copy(alpha = 0.72f),
+                                            border = BorderStroke(1.dp, colors.attention.copy(alpha = 0.35f))
+                                        ) {
+                                            Text(
+                                                text = "+ 补录心率",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.attention,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                             )
                                         }
                                     }

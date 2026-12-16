@@ -72,6 +72,7 @@ fun QuickRecordModalSheet(
     initialPhase: MeasurementPhase,
     editingRecord: OxygenRecord?,
     prefillDraft: ParsedOxygenDraft? = null,
+    autoExpandPulse: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (
         date: LocalDate,
@@ -97,6 +98,7 @@ fun QuickRecordModalSheet(
             initialPhase = initialPhase,
             editingRecord = editingRecord,
             prefillDraft = prefillDraft,
+            autoExpandPulse = autoExpandPulse,
             onClose = onDismiss,
             onSave = onSave,
             modifier = Modifier
@@ -114,6 +116,7 @@ fun QuickRecordContent(
     initialPhase: MeasurementPhase,
     editingRecord: OxygenRecord?,
     prefillDraft: ParsedOxygenDraft? = null,
+    autoExpandPulse: Boolean = false,
     onClose: (() -> Unit)?,
     onSave: (
         date: LocalDate,
@@ -156,8 +159,8 @@ fun QuickRecordContent(
         )
     }
     val initialPulse = editingRecord?.pulseBpm ?: prefillDraft?.pulseBpm
-    var recordPulse by remember(editingRecord, prefillDraft) {
-        mutableStateOf(initialPulse != null || (editingRecord == null && prefillDraft == null))
+    var recordPulse by remember(editingRecord, prefillDraft, autoExpandPulse) {
+        mutableStateOf(autoExpandPulse || initialPulse != null || (editingRecord == null && prefillDraft == null))
     }
     var pulseBpm by remember(editingRecord, prefillDraft) {
         mutableIntStateOf(initialPulse ?: 86)
@@ -422,7 +425,18 @@ private fun PulseTactilePicker(
     val haptic = LocalHapticFeedback.current
     val presets = listOf(70, 80, 90, 100, 110)
 
-    WarmCard(contentPadding = 16.dp, cornerRadius = 22.dp) {
+    WarmCard(
+        modifier = if (!enabled) {
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .clickable(onClick = onToggleEnabled)
+        } else {
+            Modifier.fillMaxWidth()
+        },
+        contentPadding = 16.dp,
+        cornerRadius = 22.dp
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -430,12 +444,13 @@ private fun PulseTactilePicker(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Favorite,
                     contentDescription = null,
-                    tint = if (enabled) colors.attention else colors.inkMuted,
+                    tint = colors.attention,
                     modifier = Modifier.size(18.dp)
                 )
                 Column {
@@ -445,22 +460,24 @@ private fun PulseTactilePicker(
                         color = colors.inkPrimary
                     )
                     Text(
-                        text = "血氧仪 PR bpm 读数，可按需开启或跳过",
+                        text = if (enabled) "拨动滑块或点按加减号设置心率" else "此条暂未记录心率，轻点右侧立即补录",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkMuted
                     )
                 }
             }
+            Spacer(Modifier.width(8.dp))
             Surface(
                 onClick = onToggleEnabled,
                 shape = RoundedCornerShape(12.dp),
-                color = if (enabled) colors.attentionSoft else colors.surfaceSoft
+                color = if (enabled) colors.surfaceSoft else colors.attention,
+                border = if (enabled) BorderStroke(1.dp, colors.border) else null
             ) {
                 Text(
-                    text = if (enabled) "已开启" else "不记心率",
+                    text = if (enabled) "暂不记录" else "+ 补录心率",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (enabled) colors.attention else colors.inkSecondary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    color = if (enabled) colors.inkSecondary else Color.White,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                 )
             }
         }

@@ -3,6 +3,7 @@ package com.warmoxygen.app.ui.components
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,13 +18,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -77,6 +82,8 @@ fun OxygenCurveChartCard(
     selectedMetric: CurveMetric = CurveMetric.SPO2,
     onSelectRange: (CurveRange) -> Unit,
     onSelectMetric: (CurveMetric) -> Unit = {},
+    onShareCurvesImage: (() -> Unit)? = null,
+    onSaveCurvesImage: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = WarmTheme.colors
@@ -575,6 +582,68 @@ fun OxygenCurveChartCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.inkSecondary
                 )
+            }
+        }
+
+        if (onShareCurvesImage != null && onSaveCurvesImage != null) {
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    onClick = onShareCurvesImage,
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.postOxygenSoft,
+                    border = BorderStroke(1.dp, colors.postOxygen.copy(alpha = 0.35f)),
+                    modifier = Modifier.weight(1.35f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = null,
+                            tint = colors.postOxygen,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "微信分享血氧+心率图",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.postOxygen
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onSaveCurvesImage,
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceSoft,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.weight(0.95f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = colors.inkPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "存到相册",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkPrimary
+                        )
+                    }
+                }
             }
         }
     }
